@@ -3,7 +3,8 @@
  * PANEL_BIND or 0.0.0.0:8443) or `npm run panel -- --dev` (self-signed,
  * 127.0.0.1 only). HTTPS only — there is no plain-HTTP listener.
  *
- * Env overrides: PANEL_PORT, PANEL_BIND, PANEL_HOSTNAME, PANEL_EXTRA_HOSTS,
+ * Env overrides: PANEL_PORT, PANEL_BIND, PANEL_PROXY_PROTOCOL=1 (PROXY v1 from the SNI router; loopback bind only),
+ * PANEL_PUBLIC_PORT (port in Host/Origin/URLs; default 443 with proxy protocol, else PANEL_PORT), PANEL_HOSTNAME, PANEL_EXTRA_HOSTS,
  * PANEL_DATA_DIR, PANEL_SECRETS_FILE, PANEL_UI_DIR, PANEL_ACME=0,
  * PANEL_ACME_STAGING=1, PANEL_ACME_EMAIL, PANEL_DUCKDNS_UPDATE=0.
  * --dev only (tests): PANEL_REPO_ROOT (relocate every repo path), PANEL_MC_PORT.
@@ -19,6 +20,7 @@ import { JobManager } from "./jobs.js";
 import { SessionStore } from "./sessions.js";
 import { StatusService } from "./status.js";
 import { ipBucket } from "./http-util.js";
+import { createProxyFront, socketAddress } from "./proxy-protocol.js";
 import { initTls, startDuckdnsUpdater } from "./tls.js";
 import { WsHub } from "./ws.js";
 
@@ -94,10 +96,10 @@ async function main(): Promise<void> {
   server.maxConnections = 200;
   // Per-source cap so a single address (or IPv6 /64) can't take every slot of
   // maxConnections with idle sockets and lock the owner out. Counted on the raw
-  // TCP socket, before TLS.
+  // TCP socket, before TLS (behind the router: after the PROXY header, keyed on the real address).
   const perIp = new Map<string, number>();
   server.on("connection", (sock: import("node:net").Socket) => {
-    const a = sock.remoteAddress ?? "unknown";
+    const a = socketAddress(sock);
     const key = ipBucket(a.startsWith("::ffff:") ? a.slice(7) : a);
     const n = (perIp.get(key) ?? 0) + 1;
     if (n > MAX_CONN_PER_IP) return void sock.destroy();
@@ -112,12 +114,17 @@ async function main(): Promise<void> {
   const stopDuck = cfg.duckdnsUpdater ? startDuckdnsUpdater(cfg) : () => undefined;
   const sweep = setInterval(() => sessions.sweep(), 60_000);
 
-  server.listen(cfg.port, cfg.bind, () => {
+  const front = cfg.proxyProtocol ? createProxyFront(server, { maxConnections: 200 }) : null;
+  const publicUrl = `https://${cfg.hostname}${cfg.publicPort === 443 ? "" : `:${cfg.publicPort}`}`;
+  (front ?? server).listen(cfg.port, cfg.bind, () => {
     writeFileSync(cfg.pidFile, String(process.pid), { mode: 0o600 });
-    console.log(`panel: listening on https://${cfg.bind}:${cfg.port} (${cfg.dev ? "dev, self-signed" : `host ${cfg.hostname}`})`);
+    console.log(
+      `panel: listening on https://${cfg.bind}:${cfg.port} (${cfg.dev ? "dev, self-signed" : `host ${cfg.hostname}`})` +
+        (cfg.proxyProtocol ? `, PROXY protocol v1 required; public URL ${publicUrl}` : ""),
+    );
     audit({ ip: "local", user: null, kind: "session_revoked", detail: `panel started (v${cfg.version}${cfg.dev ? ", dev" : ""}); all prior sessions invalid`, ok: true });
   });
-  server.on("error", (err) => {
+  (front ?? server).on("error", (err) => {
     console.error(`panel: server error: ${err.message}`);
     process.exit(1);
   });
@@ -131,6 +138,7 @@ async function main(): Promise<void> {
     stopDuck();
     tls.stop();
     hub?.closeAll();
+    front?.close();
     server?.close();
     server?.closeAllConnections();
     try {

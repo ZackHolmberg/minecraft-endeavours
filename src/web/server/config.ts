@@ -29,6 +29,10 @@ export interface PanelConfig {
   version: string;
   port: number;
   bind: string;
+  /** Behind the SNI router: a PROXY v1 header precedes every connection (requires loopback bind). */
+  proxyProtocol: boolean;
+  /** Port browsers use (omitted from URLs when 443); differs from `port` behind the router. */
+  publicPort: number;
   /** Public hostname the cert is issued for and the only Host/Origin accepted (plus extras). */
   hostname: string;
   /** Accepted `Host` header values (lowercase, with port where relevant). */
@@ -90,6 +94,11 @@ function intEnv(name: string, fallback: number): number {
   return n;
 }
 
+function flagEnv(name: string): boolean {
+  const v = process.env[name] ?? readDotEnv()[name];
+  return v === "1";
+}
+
 export function loadConfig(argv: string[]): PanelConfig {
   const dev = argv.includes("--dev") || process.env.PANEL_DEV === "1";
   const env = readDotEnv();
@@ -98,6 +107,14 @@ export function loadConfig(argv: string[]): PanelConfig {
   if (dev && bind !== "127.0.0.1" && bind !== "::1") {
     throw new Error("--dev mode uses a self-signed cert and must bind to loopback (127.0.0.1 / ::1)");
   }
+
+  const proxyProtocol = flagEnv("PANEL_PROXY_PROTOCOL");
+  if (proxyProtocol && bind !== "127.0.0.1" && bind !== "::1") {
+    throw new Error(
+      `PANEL_PROXY_PROTOCOL=1 requires PANEL_BIND to be loopback (127.0.0.1 / ::1), got "${bind}": otherwise anyone could spoof client addresses with a forged PROXY header`,
+    );
+  }
+  const publicPort = intEnv("PANEL_PUBLIC_PORT", proxyProtocol ? 443 : port);
 
   const sub = env.DUCKDNS_SUBDOMAIN?.split(",")[0]?.trim();
   const hostname = (
@@ -117,9 +134,14 @@ export function loadConfig(argv: string[]): PanelConfig {
     // access straight to `port` shows it explicitly.
     allowedHosts.add(h);
     allowedHosts.add(`${h}:443`);
-    allowedHosts.add(`${h}:${port}`);
+    allowedHosts.add(`${h}:${publicPort}`);
     allowedOrigins.add(`https://${h}`);
-    allowedOrigins.add(`https://${h}:${port}`);
+    if (publicPort !== 443) allowedOrigins.add(`https://${h}:${publicPort}`);
+    if (!proxyProtocol) {
+      // LAN access straight to the listening port. Behind the router that port is loopback-only.
+      allowedHosts.add(`${h}:${port}`);
+      allowedOrigins.add(`https://${h}:${port}`);
+    }
   }
 
   const dataDir = resolve(process.env.PANEL_DATA_DIR || resolve(REPO_ROOT, "data/panel"));
@@ -136,6 +158,8 @@ export function loadConfig(argv: string[]): PanelConfig {
     version,
     port,
     bind,
+    proxyProtocol,
+    publicPort,
     hostname,
     allowedHosts,
     allowedOrigins,

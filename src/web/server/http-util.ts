@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ApiError } from "../shared/api.js";
 import type { PanelConfig } from "./config.js";
+import { clientIpOf } from "./proxy-protocol.js";
 
 export const BODY_LIMIT = 16 * 1024;
 
@@ -110,10 +111,13 @@ export function readJsonBody(req: IncomingMessage): Promise<Record<string, unkno
   });
 }
 
-/** Socket peer address only — no X-Forwarded-For trust (no proxy in front). */
+/**
+ * Socket peer address — no X-Forwarded-For trust. Behind the SNI router
+ * (PANEL_PROXY_PROTOCOL=1) it is the address from the PROXY header, which is
+ * only honoured because the panel is bound to loopback.
+ */
 export function clientIp(req: IncomingMessage): string {
-  const a = req.socket.remoteAddress ?? "unknown";
-  return a.startsWith("::ffff:") ? a.slice(7) : a;
+  return clientIpOf(req);
 }
 
 /**
