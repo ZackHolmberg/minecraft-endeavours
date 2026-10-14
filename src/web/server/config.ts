@@ -103,7 +103,7 @@ export function loadConfig(argv: string[]): PanelConfig {
   const dev = argv.includes("--dev") || process.env.PANEL_DEV === "1";
   const env = readDotEnv();
   const port = intEnv("PANEL_PORT", 8443);
-  const bind = process.env.PANEL_BIND || (dev ? "127.0.0.1" : "0.0.0.0");
+  const bind = process.env.PANEL_BIND || env.PANEL_BIND || (dev ? "127.0.0.1" : "0.0.0.0");
   if (dev && bind !== "127.0.0.1" && bind !== "::1") {
     throw new Error("--dev mode uses a self-signed cert and must bind to loopback (127.0.0.1 / ::1)");
   }
