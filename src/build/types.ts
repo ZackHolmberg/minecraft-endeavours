@@ -11,7 +11,7 @@
  */
 
 export type Facing = "north" | "south" | "east" | "west";
-export type BlueprintKind = "house" | "portal" | "farm" | "shelter" | "pixelart";
+export type BlueprintKind = "house" | "portal" | "farm" | "shelter" | "pixelart" | "structure";
 
 export interface Cell {
   x: number;
@@ -37,7 +37,7 @@ export interface BlockPlacement extends Cell {
   optional?: boolean;
   /** Appears by itself when another placement is made (a door's upper half). Counted, never placed. */
   derived?: boolean;
-  role?: "wall" | "roof" | "floor" | "door" | "window" | "frame" | "foundation" | "farmland" | "crop" | "water" | "fire";
+  role?: "wall" | "roof" | "floor" | "door" | "window" | "frame" | "foundation" | "farmland" | "crop" | "water" | "fire" | "trim" | "stairs" | "column" | "light";
 }
 
 export interface Blueprint {

@@ -127,6 +127,20 @@ const goToTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("block"), block: z.string() }),
 ]);
 
+/** `build({ blueprint: "structure" })` parts; ranges are clamped (and reported) by normalizeDesign, so keep this loose. */
+const structureDesignSchema = z.object({
+  width: z.number().int().optional(),
+  depth: z.number().int().optional(),
+  floors: z.number().int().optional(),
+  roof: z.enum(["flat", "gable", "hip"]).optional(),
+  wings: z.array(z.object({ side: z.enum(["left", "right", "back"]), width: z.number().int().optional(), depth: z.number().int().optional(), floors: z.number().int().optional() })).max(3).optional(),
+  towers: z.object({ corners: z.enum(["all", "front", "back"]).optional(), size: z.number().int().optional(), extraFloors: z.number().int().optional(), roof: z.enum(["pyramid", "flat"]).optional() }).optional(),
+  entrance: z.object({ doors: z.number().int().optional(), porch: z.boolean().optional(), columns: z.boolean().optional() }).optional(),
+  windows: z.object({ spacing: z.number().int().optional(), tall: z.boolean().optional() }).optional(),
+  lights: z.boolean().optional(),
+  materials: z.object({ wall: z.string().optional(), trim: z.string().optional(), floor: z.string().optional(), roof: z.string().optional(), window: z.string().optional(), door: z.string().optional(), pillar: z.string().optional() }).optional(),
+});
+
 // Surface presets.
 const CLAUDE_ONLY: SkillSurfaces = { claude: true, executor: false, planner: false };
 const EXECUTOR: SkillSurfaces = { claude: true, executor: true, planner: false };
@@ -629,9 +643,9 @@ export const SKILL_SPECS: SkillSpec[] = [
   {
     name: "build",
     description:
-      "Build a house, nether portal or wheat farm as a background job; returns at once. Picks a level site next to the player (never on a build), gets missing materials (survival: gathers/crafts; creative: getItems), places bottom-up with scaffolding and the door last, then verifies the block count. 'house': width/depth 5-9, height 3-4, wall/roof/floor block ids (default: the planks you hold), windows 0-8, door. 'portal': 10 obsidian + flint_and_steel. 'farm': size 3-9, needs hoe + seeds, water within 4 or a water bucket. at: 'here' (default) or {x,y,z}. After it starts, reply briefly and end your turn; you get '[job finished]' or '[job failed]'. Movement/building tools called meanwhile cancel it.",
+      "Build a house, nether portal, wheat farm or a big custom building as a background job; returns at once. Picks a site next to the player (never on a build), gets missing materials (survival: gathers/crafts; creative: takes them), places bottom-up with scaffolding and the door last, then verifies the block count. 'house': small hut, width/depth 5-9, height 3-4, wall/roof/floor block ids (default: the planks you hold), windows 0-8, door. 'structure': anything bigger or fancier (mansion, hall, castle-like, 2-3 floors) from params.design parts: body width 7-31 x depth 7-31, floors 1-3 (4 blocks each, stairs inside), roof flat|gable|hip, wings [{side left|right|back, width, depth, floors}], towers {corners all|front|back, size 3-7, extraFloors 0-2, roof pyramid|flat}, entrance {doors 1|2, porch, columns}, windows {spacing 2-6, tall}, materials {wall, trim, floor, roof, window, door, pillar} (full solid blocks; glass for windows). Code places every block; up to 4000 blocks creative / 2000 survival (survival: low roofs, towers at roof height). 'portal': 10 obsidian + flint_and_steel. 'farm': size 3-9, needs hoe + seeds, water within 4 or a water bucket. at: 'here' (default) or {x,y,z}. After it starts, reply briefly and end your turn; you get '[job finished]' or '[job failed]'. Movement/building tools called meanwhile cancel it.",
     schema: {
-      blueprint: z.enum(["house", "portal", "farm"]),
+      blueprint: z.enum(["house", "portal", "farm", "structure"]),
       params: z
         .object({
           width: z.number().int().min(5).max(9).optional(),
@@ -643,6 +657,7 @@ export const SKILL_SPECS: SkillSpec[] = [
           door: z.boolean().optional(),
           windows: z.number().int().min(0).max(8).optional(),
           size: z.number().int().min(3).max(9).optional().describe("Farm plot size"),
+          design: structureDesignSchema.optional().describe("blueprint 'structure' only"),
         })
         .optional(),
       at: z.union([z.literal("here"), posSchema]).optional().describe("'here' = beside the player (default)"),

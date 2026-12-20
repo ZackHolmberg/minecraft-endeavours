@@ -5,7 +5,8 @@
  * supplies the grid, inventory and position and executes the result.
  */
 import type { FailureKind, Goal } from "../planner/types.js";
-import { buildBlueprint, normalizeHouseParams, normalizeShelterParams, pixelDesignOf } from "./blueprints.js";
+import { buildBlueprint, canonicalFootprint, normalizeHouseParams, normalizeShelterParams, pixelDesignOf } from "./blueprints.js";
+import { normalizeDesign } from "./structure.js";
 import { computeNeeds, type BuildNeeds } from "./materials.js";
 import { findSite, isAir, isReplaceable, isWaterName, type WorldGrid } from "./site.js";
 import { isSupportBlock, planOrder, type AbsPlacement, type OrderResult } from "./support.js";
@@ -71,13 +72,26 @@ export function placementDone(grid: WorldGrid, p: AbsPlacement): boolean {
 }
 
 /** Pixel art: a wall stands back from the requester (so the whole picture can be seen), and big pictures search a wider area. */
-export function pixelSiteTuning(kind: BlueprintKind, params: Record<string, unknown>): { radius?: number; standoff?: number } {
+export function pixelSiteTuning(kind: BlueprintKind, params: Record<string, unknown>): { radius?: number; standoff?: number; maxSlope?: number } {
+  if (kind === "structure") return structureSiteTuning(params);
   if (kind !== "pixelart") return {};
   const d = pixelDesignOf(params);
   if (!d.ok) return {};
   const big = Math.max(d.design.w, d.design.h);
   const standoff = d.design.orientation === "wall" ? Math.min(24, Math.max(3, Math.round(big * 0.4))) : 0;
   return { radius: Math.min(48, Math.max(20, Math.ceil(big / 2) + standoff + 8)), ...(standoff > 0 ? { standoff } : {}) };
+}
+
+/** Max ground step inside a structure's footprint: the gap is filled with a foundation down to the ground. */
+export const STRUCTURE_MAX_SLOPE = 3;
+/** Deepest foundation column a structure fills (slope + a dip). */
+export const STRUCTURE_MAX_FILL = 5;
+
+/** Structures: a big footprint rarely finds level ground within the default 20 blocks, so search wider and allow a slope. */
+export function structureSiteTuning(params: Record<string, unknown>): { radius: number; maxSlope: number } {
+  const fp = canonicalFootprint("structure", params);
+  const big = Math.max(fp.sx, fp.sz);
+  return { radius: Math.min(64, Math.max(24, Math.ceil(big / 2) + 16)), maxSlope: STRUCTURE_MAX_SLOPE };
 }
 
 export function shift(p: { x: number; y: number; z: number }, o: Cell): Cell {
@@ -93,6 +107,10 @@ export function prepare(inp: PrepareInput): Prepared | PrepareFailure {
     const d = pixelDesignOf(params);
     if (!d.ok) return { ok: false, kind: "internal", detail: `the pixel-art design is unusable: ${d.reason}` };
   }
+  if (spec.blueprint === "structure") {
+    const d = normalizeDesign(params.design);
+    if (!d.ok) return { ok: false, kind: "internal", detail: `the structure design is unusable: ${d.reason}` };
+  }
   if (inp.existing) {
     origin = inp.existing.origin;
     facing = inp.existing.facing;
@@ -106,8 +124,26 @@ export function prepare(inp: PrepareInput): Prepared | PrepareFailure {
   const bp = buildBlueprint(spec.blueprint, params, facing);
 
   const abs: AbsPlacement[] = bp.placements.map((p) => ({ ...p, ...shift(p, origin) }));
-  // foundation under columns where the ground is 1 lower than the base
-  if (spec.blueprint !== "farm") {
+  if (spec.blueprint === "structure") {
+    // Fill every footprint column from the ground up to the base (the site allows a slope of STRUCTURE_MAX_SLOPE).
+    const d = normalizeDesign(params.design);
+    const block = d.ok ? d.design.materials.foundation : "cobblestone";
+    const seen = new Set<string>();
+    for (const p of [...abs]) {
+      if (p.y !== origin.y) continue;
+      const k = `${p.x},${p.z}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const fill: AbsPlacement[] = [];
+      for (let y = origin.y - 1; y >= origin.y - STRUCTURE_MAX_FILL; y--) {
+        const n = grid.blockAt(p.x, y, p.z);
+        if (n === null || solidName(n) || isWaterName(n)) break;
+        fill.push({ x: p.x, y, z: p.z, block, role: "foundation" });
+      }
+      abs.unshift(...fill);
+    }
+  } else if (spec.blueprint !== "farm") {
+    // foundation under columns where the ground is 1 lower than the base
     const wall = spec.blueprint === "house" ? normalizeHouseParams(params).wall : spec.blueprint === "shelter" ? normalizeShelterParams(params).wall : "dirt";
     const seen = new Set<string>();
     for (const p of abs) {
@@ -157,8 +193,8 @@ export function prepare(inp: PrepareInput): Prepared | PrepareFailure {
   const real = computeNeeds(pseudo, inp.inv, { creative: inp.creative, scaffolds: order.scaffolds });
   const total = doneList.length + kept.length;
   const missing: Goal[] = inp.creative ? [] : real.missing.map((m) => ({ item: m.item, count: m.count }));
-  // Pixel art can need hundreds of blocks of several colours: the Builder fetches those just in time, in batches that fit the inventory.
-  const creativeItems = inp.creative && spec.blueprint !== "pixelart"
+  // Pixel art and structures can need hundreds of blocks of several kinds: the Builder fetches those just in time, in batches that fit the inventory.
+  const creativeItems = inp.creative && spec.blueprint !== "pixelart" && spec.blueprint !== "structure"
     ? [
         ...Object.entries(real.consumed).map(([name, count]) => ({ name, count })),
         ...real.tools.map((t) => ({ name: t[0]!, count: 1 })),

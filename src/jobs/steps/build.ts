@@ -20,6 +20,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 import { Vec3 } from "vec3";
 import { pickDoor, pickHoe, pickScaffold } from "../../build/materials.js";
 import { placementDone, prepare, solidName, type Prepared } from "../../build/prepare.js";
+import { normalizeDesign } from "../../build/structure.js";
 import { isAir, isReplaceable, isWaterName, type WorldGrid } from "../../build/site.js";
 import { isFallingBlockName } from "../../skills/structure-guard.js";
 import { planOrder, type AbsPlacement, type BuildAction } from "../../build/support.js";
@@ -113,9 +114,13 @@ export function createBuildDeps(bot: Bot): BuildDeps {
         }
         // must be a full solid, non-falling block (water_bucket / torch / sand would pass the item check and then fail every placement)
         const blocks = (bot.registry as { blocksByName?: Record<string, { boundingBox?: string }> }).blocksByName;
-        if (typeof name === "string" && blocks && (blocks[name]?.boundingBox !== "block" || isFallingBlockName(name))) {
+        if (typeof name === "string" && blocks && (blocks[name]?.boundingBox !== "block" || isFallingBlockName(name) || !isFullBlockName(name))) {
           return { ok: false, kind: "unknown_item", detail: `${key} "${name}" isn't a full solid block I can build with (try planks, cobblestone, stone_bricks, ...)` };
         }
+      }
+      if (spec.blueprint === "structure") {
+        const bad = structureMaterialProblem(bot, spec.params);
+        if (bad) return { ok: false, kind: "unknown_item", detail: bad };
       }
       const pos = bot.entity.position;
       // Players who walked into the area since the request (gathering can take minutes) are avoided too.
@@ -129,6 +134,10 @@ export function createBuildDeps(bot: Bot): BuildDeps {
         botPos: { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) },
       });
       if (!res.ok) return res;
+      if (spec.blueprint === "structure" && !creative) {
+        const tooMuch = survivalStructureProblem(res, bot.inventory.slots);
+        if (tooMuch) return { ok: false, kind: "missing_input", detail: tooMuch };
+      }
       const skipped = Object.entries(res.needs.skippedOptional).map(([k, n]) => `${n} ${k}`);
       const prep: BuildPrep = {
         ok: true,
@@ -145,6 +154,52 @@ export function createBuildDeps(bot: Bot): BuildDeps {
     },
     run: (prep, ctx) => runBuild(bot, prep.payload as Prepared, ctx),
   };
+}
+
+/**
+ * minecraft-data gives slabs, stairs, walls, fences and panes a "block" bounding box, so that check alone lets them
+ * through (seen in the eval: Haiku chose stone_brick_slab as structure trim → half-height wall corners and floor edges).
+ */
+const NOT_FULL_BLOCK = /_(slab|stairs|wall|fence|fence_gate|pane|carpet|button|pressure_plate|trapdoor|door|sign|banner|bars|bed|candle|head|skull|rod)$|^(torch|lantern|soul_lantern|chain|ladder|scaffolding|snow|flower_pot|glass_pane|iron_bars|cobweb)$/;
+export const isFullBlockName = (name: string): boolean => !NOT_FULL_BLOCK.test(name);
+
+/** Structure materials the bot can't build with (unknown id, not a full solid block, falling); null when all are fine. */
+export function structureMaterialProblem(bot: Bot, params: Record<string, unknown>): string | null {
+  const n = normalizeDesign(params.design);
+  if (!n.ok) return `the design is unusable: ${n.reason}`;
+  const m = n.design.materials;
+  const blocks = (bot.registry as { blocksByName?: Record<string, { boundingBox?: string }> }).blocksByName;
+  for (const key of ["wall", "trim", "floor", "roof", "pillar", "foundation"] as const) {
+    const name = m[key];
+    if (!bot.registry.itemsByName[name]) return `${key} "${name}" isn't a block I know (use a snake_case id like white_concrete or birch_planks)`;
+    if (blocks && (blocks[name]?.boundingBox !== "block" || isFallingBlockName(name) || !isFullBlockName(name))) return `${key} "${name}" isn't a full solid block I can build with (no stairs, slabs, walls, panes, sand or gravel; try planks, concrete, stone_bricks, ...)`;
+  }
+  for (const key of ["window", "door"] as const) {
+    if (!bot.registry.itemsByName[m[key]]) return `${key} "${m[key]}" isn't an item I know`;
+  }
+  return null;
+}
+
+/** Survival can only build what it can carry and gather: blocks are placed from the inventory, there is no mid-build restock. */
+export const SURVIVAL_STRUCTURE_MAX_GATHER = 256;
+export function survivalStructureProblem(res: Prepared, slots: ReadonlyArray<{ name: string } | null | undefined>): string | null {
+  const consumed = Object.entries(res.needs.consumed);
+  const total = consumed.reduce((n, [, c]) => n + c, 0);
+  const buildItems = new Set(consumed.map(([k]) => k));
+  let freeSlots = 0;
+  for (let i = 9; i <= 44; i++) {
+    const it = slots[i];
+    if (!it || buildItems.has(it.name)) freeSlots += 1;
+  }
+  const capacity = freeSlots * 64;
+  const bill = consumed.sort((a, b) => b[1] - a[1]).map(([k, c]) => `${c} ${k}`).join(", ");
+  if (total > capacity) return `in survival I'd have to carry all ${total} blocks at once (${bill}) and I can hold about ${capacity}. Make it smaller, or build it in creative.`;
+  const short = res.missing.reduce((n, m) => n + m.count, 0);
+  if (short > SURVIVAL_STRUCTURE_MAX_GATHER) {
+    const gap = res.missing.map((m) => `${m.count} ${m.item}`).join(", ");
+    return `that needs ${bill}; I'm short ${gap}, too much to gather in one job (max ${SURVIVAL_STRUCTURE_MAX_GATHER}). Give me the materials and ask again, make it smaller, or build it in creative.`;
+  }
+  return null;
 }
 
 function nearbyPlayers(bot: Bot): Cell[] {
@@ -488,12 +543,12 @@ class Builder {
   }
 
   /**
-   * Creative just-in-time stock for `item`. Houses etc: one stack. Pixel art (hundreds of blocks in several colours):
+   * Creative just-in-time stock for `item`. Houses etc: one stack. Pixel art / structures (hundreds of blocks of several kinds):
    * what is still to be placed in that colour, but never more than the free inventory slots can hold once every
    * other colour still to come has its own slot (plus one for scaffolding), so a batch can never overflow.
    */
   private creativeBatch(item: string): number {
-    if (this.prepd.bp.kind !== "pixelart") return 64;
+    if (this.prepd.bp.kind !== "pixelart" && this.prepd.bp.kind !== "structure") return 64;
     const inv = this.inv();
     const left = new Map<string, number>();
     for (const p of this.prepd.remaining) if (!p.derived && !placementDone(this.grid, p)) left.set(p.block, (left.get(p.block) ?? 0) + 1);
@@ -608,7 +663,9 @@ class Builder {
     for (let dx = -4; dx <= 4; dx++) {
       for (let dz = -4; dz <= 4; dz++) {
         if (dx === 0 && dz === 0) continue;
-        for (let dy = -5; dy <= 0; dy++) {
+        // dy +1: standing on blocks already placed beside the target (the middle of a wide floor is out of reach from
+        // the ground around it: 11 wide = 5 from the edge)
+        for (let dy = -5; dy <= 1; dy++) {
           const c = { x: target.x + dx, y: target.y + dy, z: target.z + dz };
           if (this.reserved.has(cellKey(c)) || this.reserved.has(cellKey({ ...c, y: c.y + 1 }))) continue;
           const feet = bot.blockAt(v(c));

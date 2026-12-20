@@ -182,7 +182,7 @@ async function runPortal(opts: { ctxOver?: Partial<BuildRunContext>; setup?: (ab
   return { deps, prep, ctx: c, saved, abort };
 }
 
-async function runKind(blueprint: "house" | "portal" | "farm" | "shelter" | "pixelart", params: Record<string, unknown>, inv: Record<string, number>, creative = false, extra: Record<string, string> = {}, loseDrops = 0) {
+async function runKind(blueprint: "house" | "portal" | "farm" | "shelter" | "pixelart" | "structure", params: Record<string, unknown>, inv: Record<string, number>, creative = false, extra: Record<string, string> = {}, loseDrops = 0) {
   sim = { world: new Map(Object.entries(extra)), inv: { ...inv }, pos: new Vec3(0.5, 64, 0.5), creative, log: [], box: null, loseDrops };
   const { createBuildDeps } = await import("./build.js");
   const bot = fakeBot();
@@ -512,6 +512,64 @@ describe("scaffold persistence and clean-up (H2)", () => {
       expect(ok.out, JSON.stringify(ok.out)).toMatchObject({ ok: true, placed: total, total });
       const short = await runKind("pixelart", { design: d }, { red_concrete: 1 });
       expect(short.prep.ok && short.prep.missing.map((m) => m.item).sort()).toEqual(["blue_concrete", "red_concrete", "white_concrete"]);
+    });
+  });
+
+  describe("structure (D24)", () => {
+    const MANSION = {
+      width: 21,
+      depth: 17,
+      floors: 2,
+      roof: "gable",
+      towers: { corners: "all", size: 5, extraFloors: 1 },
+      entrance: { doors: 2, porch: true, columns: true },
+      materials: { wall: "white_concrete", trim: "birch_planks", floor: "birch_planks", roof: "birch_planks", pillar: "birch_planks" },
+    };
+    const normalized = async (raw: Record<string, unknown>, survival: boolean) => {
+      const { normalizeDesign } = await import("../../build/structure.js");
+      const n = normalizeDesign(raw, { survival });
+      if (!n.ok) throw new Error(n.reason);
+      return n.design;
+    };
+
+    it("creative mansion (the live request): every block lands, materials fetched just in time in a few batches", async () => {
+      const design = await normalized(MANSION, false);
+      const { prep, out } = await runKind("structure", { design }, {}, true);
+      expect(prep.ok && prep.missing).toEqual([]);
+      expect(out, JSON.stringify(out)).toMatchObject({ ok: true });
+      expect(out!.placed).toBe(out!.total);
+      expect(out!.total).toBeGreaterThan(1500);
+      // just in time: no up-front getItems of thousands of blocks (that overflows the inventory)
+      const gets = sim.log.filter((l) => l.op === "get");
+      expect(gets.every((g) => Number(g.block) <= 36 * 64)).toBe(true);
+      expect(gets.length).toBeLessThan(40);
+      const doors = [...sim.world.values()].filter((n) => n === "birch_door").length;
+      expect(doors).toBe(4); // two doors, both halves
+    });
+
+    it("survival two-storey house with the materials in the inventory: builds completely, never from inside a target cell", async () => {
+      const design = await normalized({ width: 11, depth: 9, floors: 2, roof: "gable", lights: false, materials: { wall: "oak_planks", trim: "spruce_planks", roof: "spruce_planks" } }, true);
+      const { compileStructure } = await import("../../build/structure.js");
+      const bill: Record<string, number> = { dirt: 8 };
+      for (const p of compileStructure(design).placements) if (!p.derived) bill[p.block] = (bill[p.block] ?? 0) + 1;
+      bill["cobblestone"] = 200; // foundation fill if the site dips
+      const { prep, out } = await runKind("structure", { design }, bill);
+      expect(prep.ok, JSON.stringify(prep)).toBe(true);
+      expect(out, JSON.stringify(out)).toMatchObject({ ok: true });
+      expect(out!.placed).toBe(out!.total);
+    });
+
+    it("materials must be full blocks: slabs, stairs, walls and panes are refused by name (their minecraft-data box says 'block')", async () => {
+      const { isFullBlockName } = await import("./build.js");
+      for (const n of ["stone_brick_slab", "oak_stairs", "cobblestone_wall", "glass_pane", "oak_fence", "torch"]) expect(isFullBlockName(n)).toBe(false);
+      for (const n of ["stone_bricks", "white_concrete", "birch_planks", "glass", "polished_andesite"]) expect(isFullBlockName(n)).toBe(true);
+    });
+
+    it("survival: refuses a build whose material gap is too big to gather, with the bill of materials", async () => {
+      const design = await normalized(MANSION, true);
+      const { prep } = await runKind("structure", { design }, {});
+      expect(prep.ok).toBe(false);
+      expect(!prep.ok && prep.detail).toMatch(/white_concrete/);
     });
   });
 });

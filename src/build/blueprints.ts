@@ -6,6 +6,7 @@
  * footprint x ∈ [0,sx), z ∈ [0,sz). `orient` rotates it to the requested facing.
  */
 import { decodeCells, parseDesign, placedCount, type PixelDesign } from "../pixelart/design.js";
+import { compileStructure, normalizeDesign, structureBlueprint, type StructureDesign } from "./structure.js";
 import type { BlockPlacement, Blueprint, BlueprintKind, Cell, Facing, FarmParams, HouseParams } from "./types.js";
 
 export const HOUSE_LIMITS = { width: [5, 9], depth: [5, 9], height: [3, 4], windows: [0, 8] } as const;
@@ -64,7 +65,7 @@ export function orientedDims(f: Facing, sx: number, sz: number): { x: number; z:
   return f === "east" || f === "west" ? { x: sz, z: sx } : { x: sx, z: sz };
 }
 
-function orient(p: BlockPlacement, f: Facing, sx: number, sz: number): BlockPlacement {
+export function orient(p: BlockPlacement, f: Facing, sx: number, sz: number): BlockPlacement {
   const c = orientCell(p, f, sx, sz);
   const out: BlockPlacement = { ...p, x: c.x, y: c.y, z: c.z };
   if (p.state?.facing) out.state = { ...p.state, facing: f };
@@ -295,7 +296,19 @@ export function buildBlueprint(kind: BlueprintKind, params: Record<string, unkno
       return shelter(params, facing);
     case "pixelart":
       return pixelart(params, facing);
+    case "structure":
+      return structureBlueprint(structureDesignOf(params), facing, orient, orientCell, orientedDims);
   }
+}
+
+/**
+ * The normalised design inside structure params (`{ design }`). The job stores the design already normalised (with
+ * its survival flag fixed at start), so this only re-validates; a design that no longer normalises is a bug.
+ */
+export function structureDesignOf(params: Record<string, unknown> | undefined): StructureDesign {
+  const n = normalizeDesign(params?.design);
+  if (!n.ok) throw new Error(`structure: ${n.reason}`);
+  return n.design;
 }
 
 /** Footprint dims (canonical sx×sz) for a blueprint request, before orientation. */
@@ -317,6 +330,12 @@ export function canonicalFootprint(kind: BlueprintKind, params: Record<string, u
       const d = pixelDesignOf(params);
       if (!d.ok) return { sx: 1, sz: 1, height: 1 };
       return d.design.orientation === "wall" ? { sx: d.design.w, sz: 1, height: d.design.h } : { sx: d.design.w, sz: d.design.h, height: 1 };
+    }
+    case "structure": {
+      const n = normalizeDesign(params?.design);
+      if (!n.ok) return { sx: 1, sz: 1, height: 1 };
+      const c = compileStructure(n.design);
+      return { sx: c.sx, sz: c.sz, height: c.height };
     }
   }
 }

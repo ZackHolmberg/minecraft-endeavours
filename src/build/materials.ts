@@ -63,6 +63,7 @@ export function computeNeeds(bp: Blueprint, inv: Record<string, number>, opts: N
   const skipped: Record<string, number> = {};
   const tools: string[][] = [];
   let doorWanted: string | null = null;
+  let doorsWanted = 0;
   let seeds = 0;
   for (const p of bp.placements) {
     if (p.derived) continue;
@@ -71,6 +72,7 @@ export function computeNeeds(bp: Blueprint, inv: Record<string, number>, opts: N
     if (!item) continue;
     if (p.role === "door") {
       doorWanted = item;
+      doorsWanted += 1;
       continue;
     }
     if (item === "wheat_seeds") {
@@ -119,8 +121,9 @@ export function computeNeeds(bp: Blueprint, inv: Record<string, number>, opts: N
     missing.push({ item, count: short });
   }
   if (doorWanted) {
-    const hasDoor = Object.keys(inv).some((k) => isAnyDoor(k) && (inv[k] ?? 0) > 0);
-    if (!hasDoor) missing.push({ item: doorWanted, count: 1 });
+    // any wooden door will do (pickDoor substitutes); a double entrance needs two
+    const held = Object.keys(inv).filter((k) => isAnyDoor(k)).reduce((n, k) => n + (inv[k] ?? 0), 0);
+    if (held < doorsWanted) missing.push({ item: doorWanted, count: doorsWanted - held });
   }
   for (const t of tools) {
     if (!t.some((i) => (inv[i] ?? 0) > 0)) missing.push({ item: t[0]!, count: 1 });

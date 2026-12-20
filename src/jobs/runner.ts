@@ -210,6 +210,11 @@ export interface RunnerDeps {
 export const JOB_MAX_MS = 30 * 60_000;
 /** Build phase budget (placing is the slow part; materials have their own step timeouts). */
 export const BUILD_TIMEOUT_MS = 14 * 60_000;
+/** Structures (up to ~4000 blocks at ~0.5 s each in creative) get a longer job and attempt budget. */
+export const STRUCTURE_JOB_MAX_MS = 60 * 60_000;
+export const STRUCTURE_BUILD_TIMEOUT_MS = 40 * 60_000;
+const isStructureJob = (job: { build?: { blueprint?: string } | null }): boolean => job.build?.blueprint === "structure";
+export const jobMaxMs = (job: { build?: { blueprint?: string } | null }): number => (isStructureJob(job) ? STRUCTURE_JOB_MAX_MS : JOB_MAX_MS);
 export const DELIVER_TIMEOUT_MS = 2 * 60_000;
 /** A night is 10 500 ticks = 8.75 min at 20 tps; double that for slow ticks and getting in / out. */
 export const NIGHT_HOLD_TIMEOUT_MS = 18 * 60_000;
@@ -460,8 +465,9 @@ export class JobRunner {
     }
     // An unfinished structure of this kind nearby: continue it at its stored origin, never start a second one beside it.
     const found = this.deps.buildHistory?.partial(spec) ?? this.partialFromLastJob(spec);
-    // Pixel art: only the SAME picture resumes onto an unfinished one; a different picture starts fresh.
-    const resume = found && spec.blueprint === "pixelart" && JSON.stringify(found.params["design"]) !== JSON.stringify(spec.params["design"]) ? null : found;
+    // Pixel art / structures: only the SAME design resumes onto an unfinished one; a different design starts fresh.
+    const designed = spec.blueprint === "pixelart" || spec.blueprint === "structure";
+    const resume = found && designed && JSON.stringify(found.params["design"]) !== JSON.stringify(spec.params["design"]) ? null : found;
     if (resume) spec = { ...spec, params: { ...resume.params } };
     const prep = await builder.prepare(spec, resume ? { origin: resume.origin, facing: resume.facing } : null, this.job?.scaffolds);
     if (this.disposed) return { ok: false, jobId: null, message: "job runner is shut down" };
@@ -795,14 +801,14 @@ export class JobRunner {
     const episodes = new Map<string, Episode>();
     // Block types gathers could not reach during this job; fed to the planner on every re-plan.
     const avoid = new Set<string>();
-    const deadline = job.startedAt + JOB_MAX_MS; // one cap for the whole job, also across a build's phases
+    const deadline = job.startedAt + jobMaxMs(job); // one cap for the whole job, also across a build's phases
     let scanRadius: number = SCAN_RADII[0];
     const live = (): boolean => job.status === "running" && !ctrl.signal.aborted;
 
     while (live()) {
       if (this.now() > deadline) {
         const step = job.plan.steps[job.stepIndex] ?? job.plan.steps[job.plan.steps.length - 1]!;
-        this.finish(job, "failed", { kind: "timeout", step, detail: `job exceeded ${JOB_MAX_MS / 60_000} minutes`, attempts: 1 });
+        this.finish(job, "failed", { kind: "timeout", step, detail: `job exceeded ${jobMaxMs(job) / 60_000} minutes`, attempts: 1 });
         return "ended";
       }
 
@@ -1195,7 +1201,7 @@ export class JobRunner {
       return;
     }
     const live = (): boolean => job.status === "running" && !ctrl.signal.aborted;
-    const deadline = job.startedAt + JOB_MAX_MS;
+    const deadline = job.startedAt + jobMaxMs(job);
     if (state.holdMode === "sleep" || state.holdMode === "pocket") {
       await this.runNightHold(job, ctrl);
       return;
@@ -1212,12 +1218,12 @@ export class JobRunner {
     let resite = job.plan.steps.length > 0 && !state.resumed;
     for (let attempt = 1; attempt <= BUILD_MAX_ATTEMPTS && live(); attempt++) {
       // Retries must fit inside the job's time cap (M7): a shorter last attempt, or none.
-      const budget = Math.min(BUILD_TIMEOUT_MS, deadline - this.now() - BUILDER_WIND_DOWN_MS);
+      const budget = Math.min(isStructureJob(job) ? STRUCTURE_BUILD_TIMEOUT_MS : BUILD_TIMEOUT_MS, deadline - this.now() - BUILDER_WIND_DOWN_MS);
       if (budget < MIN_BUILD_ATTEMPT_MS) {
         this.finish(job, "failed", {
           kind: "timeout",
           step: PHASE_STEP,
-          detail: `no time left for another build attempt within the ${JOB_MAX_MS / 60_000}-minute job cap${last && !last.ok ? ` (last: ${last.detail}, placed ${last.placed}/${last.total})` : ""}${this.leftoverNote(job)}`,
+          detail: `no time left for another build attempt within the ${jobMaxMs(job) / 60_000}-minute job cap${last && !last.ok ? ` (last: ${last.detail}, placed ${last.placed}/${last.total})` : ""}${this.leftoverNote(job)}`,
           attempts: attempt - 1 || 1,
         });
         return;

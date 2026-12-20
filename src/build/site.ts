@@ -64,6 +64,8 @@ export interface SiteRequest {
   standoff?: number;
   /** Rows above the ground that must be free; defaults to the blueprint height. */
   height?: number;
+  /** Max ground height difference inside the footprint (filled with a foundation); default 1 (farms 0). */
+  maxSlope?: number;
 }
 
 export interface SiteChoice {
@@ -102,8 +104,8 @@ export function findSite(grid: WorldGrid, req: SiteRequest): SiteChoice | SiteFa
   const height = req.height ?? fp.height;
   const R = req.radius ?? DEFAULT_RADIUS;
   const isFarm = req.kind === "farm";
-  const margin = req.kind === "house" || req.kind === "shelter" || req.kind === "pixelart" ? 1 : req.kind === "portal" ? 2 : 0;
-  const maxSlope = isFarm ? 0 : 1;
+  const margin = req.kind === "house" || req.kind === "shelter" || req.kind === "pixelart" || req.kind === "structure" ? 1 : req.kind === "portal" ? 2 : 0;
+  const maxSlope = isFarm ? 0 : req.maxSlope ?? 1;
   const yTop = req.anchor.y + height + 6;
   const yBottom = req.anchor.y - 8;
   const avoid = req.avoid ?? [];

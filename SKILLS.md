@@ -630,11 +630,13 @@ Pass **all** requested items in one call. `item` is an exact snake_case ID (vali
 
 Ends later with `[job finished] achieve … — done in 4m12s (requested by Alex — tell them)` or `[job failed] … failure: <kind> — <detail>; remaining plan: …`.
 
-### `build` — house, nether portal or wheat farm
+### `build` — house, big building, nether portal or wheat farm
 
 ```ts
-build(bot, { blueprint: "house" | "portal" | "farm", params?: { width?, depth?, height?, wall?, roof?, floor?, door?, windows?, size? }, at?: "here" | { x, y, z } }): Promise<SkillResult>
+build(bot, { blueprint: "house" | "structure" | "portal" | "farm", params?: { width?, depth?, height?, wall?, roof?, floor?, door?, windows?, size?, design? }, at?: "here" | { x, y, z } }): Promise<SkillResult>
 ```
+
+`structure` (D24) takes `params.design`: body `width` 7-31 x `depth` 7-31, `floors` 1-3, `roof` flat|gable|hip, `wings` [{side left|right|back, width, depth, floors}], `towers` {corners all|front|back, size 3-7, extraFloors 0-2, roof pyramid|flat}, `entrance` {doors 1|2, porch, columns}, `windows` {spacing 2-6, tall}, `lights`, `materials` {wall, trim, floor, roof, window, door, pillar}. Out-of-range values are clamped and reported back (`Adjusted: … (tell the player)`); the design is normalised once at start (survival flag fixed) and stored in the job. Caps: 4000 blocks creative / 2000 survival, 48 across, 40 tall. Extra failures: `bad design: …` · `too big: it needs N blocks (max M) …` · survival `in survival I'd have to carry all N blocks at once …` / `… I'm short …, too much to gather in one job (max 256) …`. Geometry: JOBS.md *Structures*.
 
 Picks a level site beside the requesting player (`at:"here"` default; never on top of them or any build), gets missing materials (survival: planner gathers/crafts inside the same job; creative: `getItems`), places bottom-up with temporary scaffolds and the door last, then verifies the block count. Params and geometry per blueprint: JOBS.md *Builder*. Big/permanent builds: Haiku proposes defaults first and waits for a yes (D13). The default wall is the planks the bot holds.
 

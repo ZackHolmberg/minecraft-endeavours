@@ -3,7 +3,10 @@
  * the pure policy for which Haiku tool calls auto-cancel a running job.
  */
 import type { Bot } from "mineflayer";
+import { Vec3 } from "vec3";
 import { defaultPlanks } from "../build/materials.js";
+import { isReplaceable } from "../build/site.js";
+import { compileStructure, normalizeDesign, structureTooBig } from "../build/structure.js";
 import { getCurrentConversationPartner } from "../orchestrator/chat-router.js";
 import { isGoalTag, knownTagNames, tagMembers } from "../planner/knowledge/tags.js";
 import type { Goal } from "../planner/types.js";
@@ -131,7 +134,7 @@ export async function achieve(bot: Bot, { goals, deliverTo }: AchieveParams): Pr
 }
 
 export interface BuildParams {
-  blueprint: "house" | "portal" | "farm" | "pixelart";
+  blueprint: "house" | "portal" | "farm" | "pixelart" | "structure";
   params?: Record<string, unknown>;
   at?: "here" | { x: number; y: number; z: number };
 }
@@ -152,6 +155,9 @@ export async function build(bot: Bot, { blueprint, params, at }: BuildParams): P
   let anchor = me;
   if (at && at !== "here") anchor = { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) };
   else if (reqEntity) anchor = floor(reqEntity.position);
+  // A flying player / bot (creative) is "here" on the ground below, not in the air: the site search only looks a few
+  // blocks below the anchor (seen live: "no suitable spot within 20 blocks (no ground)" under a flying requester).
+  anchor = groundBelow(bot, anchor);
   // never cover a nearby player
   const avoid: Array<{ x: number; y: number; z: number }> = [];
   for (const [name, p] of Object.entries(bot.players)) {
@@ -161,15 +167,37 @@ export async function build(bot: Bot, { blueprint, params, at }: BuildParams): P
   const resolved: Record<string, unknown> = { ...(params ?? {}) };
   if (blueprint === "house" && typeof resolved.wall !== "string") resolved.wall = defaultPlanks(inventoryTotals(bot.inventory.slots));
   if (blueprint === "farm") delete resolved.water; // decided by the site
+  let notes: string[] = [];
+  if (blueprint === "structure") {
+    // Normalise once, here: the stored design (incl. the survival flag) is what every attempt / resume compiles.
+    const n = normalizeDesign(resolved.design ?? resolved, { survival: !isCreative(bot), defaultWall: defaultPlanks(inventoryTotals(bot.inventory.slots)) });
+    if (!n.ok) return { ok: false, message: `bad design: ${n.reason}` };
+    const big = structureTooBig(n.design, compileStructure(n.design));
+    if (big) return { ok: false, message: `too big: ${big}` };
+    for (const k of Object.keys(resolved)) delete resolved[k];
+    resolved.design = n.design;
+    notes = n.notes;
+  }
   const spec: BuildSpec = { blueprint, params: resolved, anchor, avoid };
   const res = await runner.startBuild(spec, requester);
+  const adjusted = notes.length > 0 ? ` Adjusted: ${notes.join("; ")} (tell the player).` : "";
   return {
     ok: res.ok,
     message: res.ok
-      ? `build started: ${res.message}. It runs in the background; reply briefly and end your turn — you'll get a [job finished]/[job failed] message.`
+      ? `build started: ${res.message}.${adjusted} It runs in the background; reply briefly and end your turn — you'll get a [job finished]/[job failed] message.`
       : res.message,
     state: res,
   };
+}
+
+/** The standing cell on the first solid ground at or below `p` (up to 64 down); `p` itself when none is loaded. */
+export function groundBelow(bot: Bot, p: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+  for (let y = p.y - 1; y >= p.y - 64; y--) {
+    const b = bot.blockAt?.(new Vec3(p.x, y, p.z));
+    if (!b) return p;
+    if (!isReplaceable(b.name)) return { x: p.x, y: y + 1, z: p.z };
+  }
+  return p;
 }
 
 export interface SurviveNightParams {
