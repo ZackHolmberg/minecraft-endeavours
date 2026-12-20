@@ -510,16 +510,16 @@ getItems(bot, { items: Array<{ name: string; count?: number }> }): Promise<Skill
 Creative mode only. In survival it refuses with a clear message. Fills the inventory through mineflayer's creative API (`bot.creative.setInventorySlot`), in `src/skills/creative.ts`.
 - **`count`:** "hold at least this many", so repeated calls are idempotent. The default is one stack.
 - **Slot order:** grows existing plain stacks first, then empty hotbar slots (36–44), then main inventory (9–35). Respects stack size, and never overwrites an occupied slot.
-- **Server confirmation:** on 1.21.3+ the server never confirms creative slot writes, and mineflayer's own rejection check is broken there. So writes use `waitTimeout = 0`, go strictly one slot at a time, and are spaced 60 ms apart.
+- **Server confirmation:** on 1.21.3+ the server never confirms creative slot writes, and mineflayer's own rejection check is broken there. mineflayer 4.39's `waitTimeout = 0` path also never clears its per-slot "in flight" flag, so the second write to any slot in a connection threw ("Setting slot N cancelled …", live 2026-11-11). `writeSlot` therefore sends `set_creative_slot` and mirrors the slot itself; writes go strictly one slot at a time, spaced 60 ms apart.
 - **Full inventory:** returns `ok:false` with `state.missing`.
 - **Operator-item denylist** (`isOperatorItem`, `creative.ts`): refused by `getItems`, every auto-supply path (`creativeGive`) and `achieve({deliverTo})`: `command_block` (+chain/repeating/minecart), `structure_block`/`structure_void`/`jigsaw`/`test_block`, `barrier`, `light`, `bedrock`, `debug_stick`, `knowledge_book`, `end_portal_frame`, `spawner`/`trial_spawner`, `reinforced_deepslate`, `allow`/`deny`/`border_block`, griefing items `tnt`, `tnt_minecart`, `lava_bucket`, `end_crystal`, `respawn_anchor`, `wither_skeleton_skull`, and any `*_spawn_egg`. Message: `<item> is an operator/technical item; I don't hand those out`.
 - Count cap: 1..2304 per item, 36 item types per call.
 
 **Creative behavior of other skills** (every branch checks the live `bot.game.gameMode` via `src/skills/game-mode.ts`, never a cached value):
-- `mineBlock(s)`: instant, no tool check, pillar or pickup sweep. Reports "cleared … drop nothing". Switches off a held sword/trident/mace, because a creative player can't break blocks with one. The structure guard still applies.
+- `mineBlock(s)`: instant, no tool check, pillar or pickup sweep. A block out of reach is flown to first (a hover spot beside it, `findPlaceHoverSpot`), walking only when there is no clear spot (live 2026-11-11: walking to a high art wall cost ~10 s of pathfinder think per block, then failed). Reports "cleared … drop nothing". Switches off a held sword/trident/mace, because a creative player can't break blocks with one. The structure guard still applies.
 - `placeBlock(s)`: supplies a missing block type from the creative inventory. Flies to a hover spot for high or out-of-reach targets (`src/skills/flight.ts`).
 - `craft` / `craftMany`: give the requested items directly. `smelt` refuses and points to `getItems`.
-- `goTo`: flies to a landing spot beside the target when it is 4+ blocks up, or when walking fails.
+- `goTo`: flies to a landing spot beside the target when it is 4+ blocks up, or when walking fails; with nothing to stand on there (a point in the air beside a wall) it hovers at the target (`findHoverSpotNear`, result `hovering: true`).
 - `giveItemsTo` tops up from the creative inventory first. `pillarUp` supplies cobblestone if no filler is held.
 - Reflexes: auto-eat, armor and defend are off; idle look stays on. Pathfinder max drop is 8 in creative, 3 in survival.
 

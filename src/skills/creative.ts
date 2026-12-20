@@ -13,8 +13,10 @@
  *    `waitTimeout = 0` (no buggy listener) and pace ourselves instead.
  *  - Consequence: a set in survival would leave phantom local items the server
  *    never gave us. So every call is gated on the LIVE game mode.
- *  - Calling it twice on the same slot before the first settles throws; we set
- *    slots strictly one at a time.
+ *  - Calling it twice on the same slot before the first settles throws — and
+ *    with `waitTimeout = 0` the slot never "settles" (its in-flight flag is
+ *    never cleared), so `writeSlot` sends the packet itself on these servers.
+ *    We still set slots strictly one at a time.
  *  - Slot numbers are player-inventory window slots: 9–35 main, 36–44 hotbar
  *    (0–8 are crafting/armor, 45 off-hand is out of the allowed 0–44 range).
  */
@@ -86,9 +88,31 @@ function isPlainStack(item: Item): boolean {
   return !item.nbt && (!comps || comps.length === 0);
 }
 
+type CreativeSlotBot = Bot & {
+  _client: { write(name: string, params: object): void };
+  _setSlot(slot: number, item: Item | null): void;
+};
+
+/**
+ * Write one creative slot. On no-ack servers (1.21.3+) we send the packet and
+ * mirror the slot locally ourselves instead of calling
+ * `bot.creative.setInventorySlot(slot, item, 0)`: in mineflayer 4.39 that
+ * `waitTimeout = 0` path sets its private per-slot "in flight" flag and returns
+ * without ever clearing it, so the SECOND write to any slot in a connection
+ * throws "Setting slot N cancelled due to calling ... again" (seen live:
+ * getItems failing on white_concrete into slot 19). Older servers ack the
+ * write, and mineflayer's awaited path clears its flag correctly.
+ */
 async function writeSlot(bot: Bot, slot: number, item: Item): Promise<void> {
-  const set = bot.creative.setInventorySlot as (slot: number, item: Item | null, waitTimeout?: number) => Promise<void>;
-  await set(slot, item, 0);
+  if (slot < 0 || slot > 44) throw new Error(`creative slot ${slot} out of range 0-44`);
+  if (bot.supportFeature("noAckOnCreateSetSlotPacket")) {
+    const b = bot as CreativeSlotBot;
+    const ItemClass = itemCtor(bot) as ItemCtor & { toNotch(item: Item | null): object };
+    b._client.write("set_creative_slot", { slot, item: ItemClass.toNotch(item) });
+    b._setSlot(slot, item);
+  } else {
+    await bot.creative.setInventorySlot(slot, item);
+  }
   await new Promise((r) => setTimeout(r, SLOT_WRITE_GAP_MS));
 }
 

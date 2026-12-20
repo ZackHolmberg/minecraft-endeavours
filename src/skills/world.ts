@@ -313,7 +313,7 @@ async function mineBlocksInner(
         summary += bot.inventory.emptySlotCount() === 0 ? "; inventory is full" : "; some drops could not be picked up";
       }
     }
-    const message = headline.replace("{summary}", summary);
+    const message = (summary ? headline : headline.replace("{summary}; ", "")).replace("{summary}", summary);
     return {
       ok: ok ?? collected > 0,
       message,
@@ -415,7 +415,7 @@ async function mineBlocksInner(
           }
         }
         if (unreachable.size >= MAX_UNREACHABLE_SKIPS) {
-          return finish(mined > 0, `{summary}${mined > 0 ? "; " : ""}gave up after ${unreachable.size} unreachable ${thisName} blocks (${oneResult.message})`);
+          return finish(mined > 0, `{summary}; gave up after ${unreachable.size} unreachable ${thisName} blocks (${oneResult.message})`);
         }
         continue;
       }
@@ -631,6 +631,15 @@ async function mineOneBlock(
 ): Promise<SkillResult> {
   const bot = pBot as Bot;
 
+  // Creative: a block out of reach is flown to (a hover spot beside it), like placeBlock does. Walking first cost
+  // ~10 s of pathfinder "think" per block high up a wall, and then failed (seen live: a 24x24 art wall, 30+ timeouts,
+  // "you can fly so it should be easy").
+  if (isCreative(bot)) {
+    const flown = await flyIntoDigReach(bot, block, blockNameForMsg);
+    if (flown === "in_reach") return digCreative(bot, block, blockNameForMsg);
+    if (flown !== "no_spot") return flown; // a flight failure / stop: report it (the batch skips the block)
+  }
+
   const moveResult = await pathToBlock(pBot, block, allowStructures);
   if (!moveResult.ok) {
     // Flag per-block reachability failures (not a stop) so the batch can skip this block.
@@ -762,6 +771,21 @@ const CREATIVE_NO_BREAK_RE = /_sword$|^trident$|^mace$|^debug_stick$/;
  * refuses creative breaks with a sword/trident/mace in hand, which would
  * surface as a 30s dig timeout, so switch to a harmless hotbar slot first.
  */
+/**
+ * Creative: get within reach of `block` by flying when needed. "in_reach" = dig now (already close, or flew there);
+ * "no_spot" = no clear hover spot, fall back to walking; a SkillResult = the flight itself failed / was stopped.
+ */
+async function flyIntoDigReach(bot: Bot, block: Block, blockNameForMsg: string): Promise<"in_reach" | "no_spot" | SkillResult> {
+  const center = block.position.offset(0.5, 0.5, 0.5);
+  const eye = bot.entity.position.offset(0, bot.entity.height ?? 1.62, 0);
+  if (eye.distanceTo(center) <= PLACE_REACH) return "in_reach";
+  const spot = findPlaceHoverSpot(bot, block.position, block.position);
+  if (!spot) return "no_spot";
+  const r = await flyTo(bot, spot, `a spot to break ${blockNameForMsg} at ${fmt(block.position.x, block.position.y, block.position.z)}`);
+  if (!r.ok) return { ...r, state: { ...(r.state ?? {}), unreachable: (r.state as { cancelled?: boolean } | undefined)?.cancelled !== true } };
+  return "in_reach";
+}
+
 async function digCreative(bot: Bot, block: Block, blockNameForMsg: string): Promise<SkillResult> {
   if (bot.heldItem && CREATIVE_NO_BREAK_RE.test(bot.heldItem.name)) {
     const slots = bot.inventory.slots;

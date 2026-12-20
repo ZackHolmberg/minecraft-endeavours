@@ -4,7 +4,7 @@ import pathfinderPkg from "mineflayer-pathfinder";
 const { goals } = pathfinderPkg;
 import { Vec3 } from "vec3";
 import { getBotState } from "../state/index.js";
-import { findStandSpotNear, flyLongTrip, flyTo, land } from "./flight.js";
+import { findHoverSpotNear, findStandSpotNear, flyLongTrip, flyTo, land } from "./flight.js";
 import { isCreative } from "./game-mode.js";
 import { resolveBlock } from "./item-naming.js";
 import { navigate } from "./navigation.js";
@@ -85,10 +85,13 @@ async function flightFallback(
   return { ...walkFailure, message: `${walkFailure.message} (couldn't fly there either: ${flown.message})` };
 }
 
-/** Fly to a standing spot near `destination` and land on it. */
+/**
+ * Fly to a standing spot near `destination` and land on it. With nowhere to land (a point in the air beside a wall:
+ * seen live as goTo (-295, 69, 11), 5 up next to a pixel-art wall), hover at the destination instead.
+ */
 async function flyToStand(bot: Bot, destination: Vec3, reach: number, label: string): Promise<SkillResult> {
   const spot = findStandSpotNear(bot, destination, reach);
-  if (!spot) return { ok: false, message: `no clear landing spot near ${label}` };
+  if (!spot) return hoverAt(bot, destination, reach, label);
   const flight = await flyTo(bot, spot, `${label} at ${fmt(destination)}`);
   if (!flight.ok) return flight;
   await land(bot);
@@ -97,6 +100,20 @@ async function flyToStand(bot: Bot, destination: Vec3, reach: number, label: str
     ok: true,
     message: `flew to ${label} at ${fmt(destination)}`,
     state: { position: { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100 }, flew: true },
+  };
+}
+
+/** Creative: fly to a clear spot within `reach` of `destination` and stay airborne there. */
+async function hoverAt(bot: Bot, destination: Vec3, reach: number, label: string): Promise<SkillResult> {
+  const spot = findHoverSpotNear(bot, destination, reach);
+  if (!spot) return { ok: false, message: `no clear spot to land or hover near ${label}` };
+  const flight = await flyTo(bot, spot, `${label} at ${fmt(destination)}`);
+  if (!flight.ok) return flight;
+  const p = bot.entity.position;
+  return {
+    ok: true,
+    message: `flew to ${label} at ${fmt(destination)} (hovering: nothing to stand on there)`,
+    state: { position: { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100, z: Math.round(p.z * 100) / 100 }, flew: true, hovering: true },
   };
 }
 

@@ -320,6 +320,24 @@ export function findStandSpotNear(bot: Bot, dest: Vec3, reach: number): Vec3 | n
   return firstFlyable(bot, from, cands);
 }
 
+/** Clear body spot within `reach` (+1) of `dest`, nearest to it, with a clear flight line from here: for hovering in the air. */
+export function findHoverSpotNear(bot: Bot, dest: Vec3, reach: number): Vec3 | null {
+  const from = bot.entity.position;
+  const r = Math.max(1, Math.ceil(reach) + 1);
+  const base = dest.floored();
+  const cands: Array<{ p: Vec3; score: number }> = [];
+  for (let dy = 1; dy >= -2; dy--) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        const feet = new Vec3(base.x + dx + 0.5, base.y + dy, base.z + dz + 0.5);
+        if (!bodyClearAt(bot, feet)) continue;
+        cands.push({ p: feet, score: feet.distanceTo(dest) * 2 + from.distanceTo(feet) * 0.1 });
+      }
+    }
+  }
+  return firstFlyable(bot, from, cands);
+}
+
 /** Best-scored candidate with a clear flight route (route checks are the expensive part). */
 function firstFlyable(bot: Bot, from: Vec3, cands: Array<{ p: Vec3; score: number }>): Vec3 | null {
   cands.sort((a, b) => a.score - b.score);
