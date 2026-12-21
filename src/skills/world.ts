@@ -18,6 +18,7 @@ import { findPlaceHoverSpot, flyTo, isFlying } from "./flight.js";
 import { isCreative } from "./game-mode.js";
 import { recordEvent } from "../observability/telemetry.js";
 import { getBotState } from "../state/index.js";
+import { CHANCE_DROPS, isChanceDropBlock } from "../planner/knowledge/drops.js";
 import type { Coords, SkillResult } from "./types.js";
 
 const PLACE_BLOCKS_MAX_BATCH = 64;
@@ -34,6 +35,8 @@ const MAX_UNREACHABLE_SKIPS = 12;
 const MAX_ABANDONED_TREES = 6;
 // ...or after this many consecutive digs that put nothing in the inventory.
 const MAX_FRUITLESS_DIGS = 3;
+/** Chance-drop blocks (grass → seeds): at most this many times the expected number of breaks per wanted item. */
+const CHANCE_DIG_FACTOR = 3;
 const PATH_CHECK_TIMEOUT_MS = 5_000;
 /** A* think budget for mining approaches (pathfinder default 5 s is too short in jungles / hills). */
 const GATHER_THINK_TIMEOUT_MS = 10_000;
@@ -238,6 +241,10 @@ async function mineBlocksInner(
   const baseline = inventoryCounts(bot);
   /** Log gathering (tree felling): the only mode allowed to free items stuck on tree blocks. */
   const felling = mineable.some((m) => isTreeLogName(m.name));
+  /** Only chance-drop blocks (grass for seeds): many breaks per item, so the batch is capped by breaks, not just items. */
+  const chanceOnly = !creative && mineable.every((m) => isChanceDropBlock(m.name));
+  const minChance = Math.min(1, ...mineable.flatMap((m) => (CHANCE_DROPS[m.name] ?? []).map((c) => c.chance)));
+  const chanceDigCap = Math.ceil((maxCount / minChance) * CHANCE_DIG_FACTOR);
   let untrackedDug = 0;
   const collectedNow = (): number => {
     const gained = inventoryGain(baseline, inventoryCounts(bot));
@@ -309,7 +316,7 @@ async function mineBlocksInner(
       const g = gainedText();
       const left = mined - collected;
       summary = `collected ${g || `0 ${target}`}${left > 0 || collected !== mined ? ` (mined ${mined})` : ""}`;
-      if (collected < mined && collected < maxCount) {
+      if (collected < mined && collected < maxCount && !chanceOnly) {
         summary += bot.inventory.emptySlotCount() === 0 ? "; inventory is full" : "; some drops could not be picked up";
       }
     }
@@ -428,7 +435,11 @@ async function mineBlocksInner(
 
     // Nothing landed in the inventory for this block: a few of those in a row
     // means full inventory / wrong tool / drops nobody can reach. Stop.
-    if (collectedNow() <= before && (dropsByBlock.get(block.type)?.length ?? 0) > 0) {
+    if (chanceOnly && mined >= chanceDigCap && collectedNow() < maxCount) {
+      return finish(null, `{summary}; stopped after breaking ${mined} ${mineable.length === 1 ? mineable[0]!.name : "blocks"} (they only drop something now and then)`);
+    }
+    // a chance-drop block (grass → seeds) dropping nothing is normal, not a sign of a full inventory or lost drops
+    if (collectedNow() <= before && (dropsByBlock.get(block.type)?.length ?? 0) > 0 && !isChanceDropBlock(thisName)) {
       fruitlessStreak += 1;
       if (fruitlessStreak >= MAX_FRUITLESS_DIGS) {
         if (bot.inventory.emptySlotCount() === 0) {
@@ -468,6 +479,9 @@ function expectedDropNames(bot: Bot, blockId: number): string[] {
     const n = bot.registry.items[id]?.name;
     if (n) names.push(n);
   }
+  // drops minecraft-data leaves out (grass → wheat seeds, 1 in 8): progress is counted in those items
+  const name = bot.registry.blocks[blockId]?.name;
+  for (const c of (name ? CHANCE_DROPS[name] : undefined) ?? []) if (!names.includes(c.item)) names.push(c.item);
   return names;
 }
 
@@ -1166,7 +1180,7 @@ function describeRequiredTool(block: Block): string {
  */
 async function pathToBlock(bot: BotWithPathfinder, block: Block, allowStructures = false): Promise<SkillResult> {
   const { x, y, z } = block.position;
-  const goal = new goals.GoalLookAtBlock(block.position, bot.world);
+  const goal = mineGoal(block, bot.world);
   const opts = { label: `${block.name} at ${fmt(x, y, z)}`, target: block.position.offset(0.5, 0.5, 0.5), thinkTimeoutMs: GATHER_THINK_TIMEOUT_MS };
   // Natural target only: never dig toward something that is itself player-made
   // (unless the caller was explicitly asked to demolish).
@@ -1197,6 +1211,17 @@ async function pathToBlock(bot: BotWithPathfinder, block: Block, allowStructures
     return first ?? { ok: false, message: `no path to ${block.name} at ${fmt(x, y, z)} (out of reach without climbing or breaking player-built blocks)` };
   }
   return withDiggingMovements(bot, { allowStructures }, () => navigate(bot, goal, { ...opts, escape: "none" }));
+}
+
+/**
+ * Where to stand to dig `block`: somewhere a face of it is visible. Plants (grass, ferns, wheat, sugar cane, flowers) have
+ * no collision shape, so the ray `GoalLookAtBlock` casts passes straight through and that goal is never met (live: every
+ * grass within 3 blocks ran into the 10 s think timeout): for those, standing within 3 blocks (inside arm's reach) is enough.
+ * Not closer: ferns under low branches have no headroom next to them, and trying to get there cost 15-23 s each.
+ */
+export function mineGoal(block: Pick<Block, "position" | "shapes">, world: Bot["world"]): InstanceType<typeof goals.GoalNear> | InstanceType<typeof goals.GoalLookAtBlock> {
+  if (block.shapes.length === 0) return new goals.GoalNear(block.position.x, block.position.y, block.position.z, 3);
+  return new goals.GoalLookAtBlock(block.position, world);
 }
 
 /** Terrain, ores and trees: things a miner may legitimately tunnel toward. */

@@ -1,3 +1,4 @@
+import { droppedItemOf } from "./dropped-item.js";
 import type { Bot, EquipmentDestination } from "mineflayer";
 import pathfinderPkg from "mineflayer-pathfinder";
 
@@ -267,7 +268,7 @@ function collectDroppedItemPositions(bot: Bot, maxDist: number): DropTarget[] {
     if (!entity || entity.name !== "item") continue;
     const dist = me.distanceTo(entity.position);
     if (dist > maxDist) continue;
-    const item = entity.getDroppedItem?.();
+    const item = droppedItemOf(entity);
     out.push({
       entityId: entity.id,
       pos: entity.position.clone(),
@@ -378,6 +379,7 @@ export interface GiveItemsToParams {
 export async function giveItemsTo(
   bot: Bot,
   { player, items }: GiveItemsToParams,
+  opts: { onToss?: () => void } = {},
 ): Promise<SkillResult> {
   if (!player) return { ok: false, message: "player name required" };
   if (!Array.isArray(items) || items.length === 0) {
@@ -443,6 +445,7 @@ export async function giveItemsTo(
     }
   }
 
+  opts.onToss?.(); // the walk is over: whatever was dug and picked up on it is not part of the hand-over
   const given: Array<{ item: string; count: number }> = [];
   for (let i = 0; i < resolved.length; i++) {
     const r = resolved[i]!;

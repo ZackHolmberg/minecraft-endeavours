@@ -92,7 +92,8 @@ export function formatJobEvent(job: Job): string | null {
           : f.action === "mine"
             ? `${f.result ?? "mined it"}.`
             : `I did not go there; this is only the location.`;
-      return `[job finished] found ${f.block} at ${at} (${dur}${who}). ${how} Tell them in one short line with the coordinates.`;
+      const made = f.prep ? ` I made a ${f.prep.tool} first (it's in my inventory).` : "";
+      return `[job finished] found ${f.block} at ${at} (${dur}${who}). ${how}${made} Tell them in one short line with the coordinates.`;
     }
     if (job.status === "failed" && job.failure) {
       return (

@@ -9,8 +9,8 @@ import { Vec3 } from "vec3";
 import type { Bot } from "mineflayer";
 
 vi.mock("../skills/navigation.js", () => ({
-  navigate: async (bot: Bot, goal: { x: number; y: number; z: number }) => {
-    bot.entity.position.set(goal.x + 0.5, goal.y, goal.z + 0.5);
+  navigate: async (bot: Bot, goal: { x: number; y?: number; z: number }) => {
+    bot.entity.position.set(goal.x + 0.5, goal.y ?? 64, goal.z + 0.5); // an XZ goal is a walk on the surface
     return { ok: true, message: "ok" };
   },
 }));
@@ -95,6 +95,16 @@ describe("Explorer.tunnelToward", () => {
     expect(r.ok).toBe(false);
     expect(r.detail).toMatch(/liquid|unsafe|won't dig/);
     expect(w.bot.entity.position.y).toBeGreaterThan(18);
+  });
+
+  it("on a ledge with drops all round it walks to other ground and starts the stairs there", async () => {
+    const extra: Record<string, string> = { "18,-26,9": "diamond_ore" };
+    for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (let y = 55; y <= 63; y++) extra[`${x},${y},${z}`] = "air";
+    const w = world(extra);
+    const ex = new Explorer(w.bot, [], ctx(), { origin: new Vec3(0.5, 64, 0.5) });
+    const r = await run(ex.tunnelToward(new Vec3(18, -26, 9), 3.0, 60 * 60_000));
+    expect(r.ok, r.detail).toBe(true);
+    expect(w.bot.entity.position.y).toBeLessThan(-20);
   });
 
   it("stops when cancelled", async () => {

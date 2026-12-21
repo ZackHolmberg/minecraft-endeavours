@@ -511,7 +511,7 @@ describe("createDeliver (fake bot)", () => {
     });
     const res = await createDeliver(bot as unknown as Bot)("tester", [{ item: "bread", count: 3 }], ctx());
     expect(res).toMatchObject({ ok: true });
-    expect(giveMock).toHaveBeenCalledWith(bot, { player: "Tester", items: [{ item: "bread", count: 3 }] });
+    expect(giveMock).toHaveBeenCalledWith(bot, { player: "Tester", items: [{ item: "bread", count: 3 }] }, expect.anything());
   });
 
   it("fails when the items stay on the ground, when the player is out of sight, and when the stock is short", async () => {

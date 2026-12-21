@@ -36,7 +36,15 @@ const FOUND_RADIUS = 40;
 const TUNNEL_FOUND_RADIUS = 10;
 const RESCAN_EVERY = 3;
 const UNDERGROUND_MAX_MS = 10 * 60_000;
+/** Floor and ceiling of one dig's timeout (see `digTimeoutFor`). */
 const DIG_TIMEOUT_MS = 15_000;
+const DIG_TIMEOUT_MAX_MS = 45_000;
+
+/** Timeout for one dig expected to take `expectedMs` (prismarine `digTime`): 2x + 2 s, between 15 and 45 s. */
+export function digTimeoutFor(expectedMs: number): number {
+  if (!Number.isFinite(expectedMs) || expectedMs <= 0) return DIG_TIMEOUT_MS;
+  return Math.min(DIG_TIMEOUT_MAX_MS, Math.max(DIG_TIMEOUT_MS, Math.round(expectedMs * 2 + 2_000)));
+}
 const BRANCH_SEGMENT = 24;
 const BRANCH_SHIFT = 3;
 const BRANCH_MAX_CELLS = 140;
@@ -79,10 +87,13 @@ export function targetY(currentY: number, yRange: [number, number] | undefined):
   return Math.max(MIN_Y, Math.round((lo + hi) / 2));
 }
 
+/** How far to walk for other ground when a directed tunnel cannot start where the bot stands. */
+const RESTART_DIST = 8;
+
 const LIQUID_RE = /^(water|lava|flowing_water|flowing_lava|bubble_column)$/;
 const DANGER_FLOOR_RE = /magma|lava|fire|cactus|powder_snow|sweet_berry|campfire|water|wither_rose/;
 const DIGGABLE_RE =
-  /^(stone|deepslate|cobblestone|cobbled_deepslate|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|gravel|sand|red_sand|sandstone|red_sandstone|clay|andesite|diorite|granite|tuff|calcite|smooth_basalt|dripstone_block|terracotta|mud|moss_block|snow_block|snow|netherrack|basalt|blackstone|[a-z_]+_terracotta|[a-z_]+_ore|raw_[a-z]+_block|infested_[a-z_]+)$/;
+  /^(stone|deepslate|cobblestone|cobbled_deepslate|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|gravel|sand|red_sand|sandstone|red_sandstone|clay|andesite|diorite|granite|tuff|calcite|smooth_basalt|dripstone_block|terracotta|mud|moss_block|snow_block|snow|netherrack|basalt|blackstone|[a-z_]+_terracotta|[a-z_]+_ore|raw_[a-z]+_block|infested_[a-z_]+|[a-z_]+_leaves)$/;
 
 export function isLiquidName(name: string | null): boolean {
   return name !== null && LIQUID_RE.test(name);
@@ -633,9 +644,35 @@ export class Explorer {
    * plan than it is deep, the stairs first run away from it so the descent fits), then a level 2-high tunnel to within
    * `within` blocks of it. Every cell goes through the same checks as the explore tunnels (natural blocks only, no liquid
    * beside any cell, structure guard, solid floor). Returns why it stopped when it cannot get there.
+   *
+   * When not even the first step works, the ground here is the problem, not the target (a ledge, the rim of a hole the bot
+   * just mined for its pickaxe): walk to other ground close by and start there, instead of refusing every ore from this spot.
    */
   async tunnelToward(target: Vec3, within = 3.2, maxMs = UNDERGROUND_MAX_MS): Promise<{ ok: boolean; detail: string }> {
     const t0 = Date.now();
+    const first = await this.tunnelFrom(target, within, maxMs);
+    if (first.ok || first.advanced || !first.badStart) return { ok: first.ok, detail: first.detail };
+    const p = this.bot.entity.position.clone();
+    const len = Math.max(1, horizontalDistance(p, target));
+    const ux = (target.x - p.x) / len;
+    const uz = (target.z - p.z) / len;
+    for (const [dx, dz] of [[ux, uz], [-uz, ux], [uz, -ux], [-ux, -uz]] as const) {
+      const left = maxMs - (Date.now() - t0);
+      if (this.aborted) return { ok: false, detail: "cancelled" };
+      if (left <= 0) break;
+      this.log(`can't start a tunnel here (${first.detail}); trying other ground ${RESTART_DIST} blocks away`);
+      if (!(await this.walkTo(p.x + dx * RESTART_DIST, p.z + dz * RESTART_DIST, "tunnel start"))) continue;
+      const r = await this.tunnelFrom(target, within, left);
+      if (r.ok || r.advanced || !r.badStart) return { ok: r.ok, detail: r.detail };
+    }
+    return { ok: false, detail: this.aborted ? "cancelled" : first.detail };
+  }
+
+  /** One tunnel attempt from where the bot stands. `advanced`: it took at least one step; `badStart`: the first step was refused. */
+  private async tunnelFrom(target: Vec3, within: number, maxMs: number): Promise<{ ok: boolean; detail: string; advanced: boolean; badStart: boolean }> {
+    const t0 = Date.now();
+    let advanced = false;
+    const stop = (detail: string, badStart = false): { ok: boolean; detail: string; advanced: boolean; badStart: boolean } => ({ ok: false, detail, advanced, badStart });
     const center = target.offset(0.5, 0.5, 0.5);
     const near = (): boolean => this.bot.entity.position.offset(0, 1, 0).distanceTo(center) <= within;
     let steps = 0;
@@ -647,9 +684,9 @@ export class Explorer {
     const maxSteps = Math.ceil(run0 + drop0 + 2 * away) + 24;
     this.log(`tunnelling to (${target.x}, ${target.y}, ${target.z}): ${run0} across, ${drop0} down`);
     while (!near()) {
-      if (this.aborted) return { ok: false, detail: "cancelled" };
-      if (Date.now() - t0 > maxMs) return { ok: false, detail: "ran out of time tunnelling" };
-      if (steps++ > maxSteps) return { ok: false, detail: `tunnelled ${steps} steps without getting there` };
+      if (this.aborted) return stop("cancelled");
+      if (Date.now() - t0 > maxMs) return stop("ran out of time tunnelling");
+      if (steps++ > maxSteps) return stop(`tunnelled ${steps} steps without getting there`);
       const feet = this.bot.entity.position.floored();
       const dx = target.x - feet.x;
       const dz = target.z - feet.z;
@@ -661,11 +698,12 @@ export class Explorer {
         pref = { dx: -pref.dx, dz: -pref.dz };
         away -= 1;
       }
-      if (!below && Math.floor(target.y) - feet.y > 2) return { ok: false, detail: `the target is ${Math.floor(target.y) - feet.y} blocks above the tunnel` };
+      if (!below && Math.floor(target.y) - feet.y > 2) return stop(`the target is ${Math.floor(target.y) - feet.y} blocks above the tunnel`);
       const adv = await this.advance(pref, below);
-      if (!adv.ok) return { ok: false, detail: adv.reason };
+      if (!adv.ok) return stop(adv.reason, !advanced);
+      advanced = true;
     }
-    return { ok: true, detail: `tunnelled to within ${within} blocks` };
+    return { ok: true, detail: `tunnelled to within ${within} blocks`, advanced, badStart: false };
   }
 
   private initialDirection(): { dx: number; dz: number } {
@@ -712,6 +750,20 @@ export class Explorer {
     return { ok: false, reason: firstReason || "no safe direction" };
   }
 
+  /**
+   * How long one dig may take: twice the expected time with the held item, plus slack, never under the old fixed 15 s.
+   * A flat 15 s timed out every bare-handed deepslate cell (15 s exactly), so a pickaxe-less staircase died at Y ~0.
+   */
+  private digTimeoutMs(b: Block): number {
+    let expected = 0;
+    try {
+      expected = b.digTime(this.bot.heldItem?.type ?? null, false, false, false, [], []);
+    } catch {
+      /* unknown material: keep the floor */
+    }
+    return digTimeoutFor(expected);
+  }
+
   /** Dig one cell if it needs it. 'ok' also for cells already passable. */
   private async digCell(pos: Vec3): Promise<"ok" | "refused" | "failed" | "cancelled"> {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -737,7 +789,7 @@ export class Explorer {
                 /* best effort */
               }
               rej(new Error("dig timeout"));
-            }, DIG_TIMEOUT_MS);
+            }, this.digTimeoutMs(b));
           }),
         ]);
       } catch {

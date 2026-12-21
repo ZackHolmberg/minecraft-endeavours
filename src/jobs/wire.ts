@@ -7,7 +7,7 @@
 import type { Bot } from "mineflayer";
 import { getAgent } from "../agent/npc-agent.js";
 import { recordEvent, type TelemetryInput } from "../observability/telemetry.js";
-import { plan } from "../planner/plan.js";
+import { plan, planFindTools } from "../planner/plan.js";
 import type { BotState } from "../state/index.js";
 import { loadJson, memoryFileFor, saveJsonAtomic } from "../state/persist.js";
 import { clearReserved, reservedSnapshot, setReserved } from "../state/reservations.js";
@@ -59,6 +59,7 @@ export async function attachJobRunner(bot: Bot, username: string, state: BotStat
   const runner = new JobRunner({
     username,
     plan,
+    planFindTools: (view, spec) => planFindTools(view, spec),
     // the ladder's first radius (64) is the gather default; the view scan itself starts at 48
     buildView: async (goals, radius, exclude) => {
       const t0 = Date.now();

@@ -27,7 +27,10 @@ import {
   isGoalTag,
   knownTagNames,
   tagMembers,
+  TOOL_KINDS,
+  type ToolKind,
 } from "./knowledge/index.js";
+import { bestToolFor, digSeconds, planSeconds, tunnelCells } from "./speedup.js";
 import type { Goal, Plan, PlanFn, PlanOptions, Step, Vec3, WorldView } from "./types.js";
 
 const INF = Infinity;
@@ -558,56 +561,184 @@ function summarize(steps: Step[], unresolved: Plan["unresolved"]): string {
   return `${parts.join(" → ")} ${tail}`.slice(0, MAX);
 }
 
-/** Log gathers of at least this many (bare hand ~3 s/log, wooden axe ~1.5 s) make an axe worth crafting first. */
+/** Log gathers of at least this many (bare hand ~3 s/log, wooden axe ~1.5 s) can make an axe worth crafting first. */
 export const AXE_MIN_LOGS = 6;
-/** The axe may cost at most this many extra logs (and never a non-log gather such as cobblestone). */
-const AXE_MAX_EXTRA_LOGS = 3;
-/** Seconds saved per log by a wooden / stone axe over bare hands (dig ~3.0 s -> 1.5 / 0.75); cost of one extra log (dig + pickup, same tree) and of one craft / station placement. */
-const AXE_SAVE_WOODEN_S = 1.5;
-const AXE_SAVE_STONE_S = 2.25;
-const AXE_LOG_COST_S = 4.5;
-const AXE_STEP_COST_S = 0.8;
-const LOG_ITEM_RE = /_log$/;
-const AXE_ITEM_RE = /_axe$/;
 
 /**
- * Efficiency (v2 D21 #7): a player chops a pile of logs with an axe. When the plan gathers >= {@link AXE_MIN_LOGS} logs and
- * the bot holds no axe, put "craft a wooden (or, if the stone is already in the bag, stone) axe" in front of it when that
- * is cheap: at most 3 extra logs, no other gather, and the seconds saved on the logs exceed the seconds it costs (so from
- * an empty bag it pays from ~13 logs; with planks / a table / cobblestone at hand from 6). The main plan is re-made from the
- * inventory the axe prefix leaves behind, so leftovers (planks, sticks, the table) are not double-counted.
+ * Speed-up tools the planner may make before the work, best first per kind, with the least work (blocks broken) that
+ * can justify one. Iron and up need smelting and an ore search, so they are never made just to go faster.
  */
-function withAxe(book: RecipeBook, view: WorldView, goals: Goal[], opts: PlanOptions | undefined, base: Plan): Plan {
-  if (base.unresolved.length > 0) return base;
-  const logs = base.steps.reduce((n, s) => (s.op === "gather" && LOG_ITEM_RE.test(s.item) ? n + s.count : n), 0);
-  if (logs < AXE_MIN_LOGS) return base;
-  if (Object.entries(view.inventory).some(([k, v]) => v > 0 && AXE_ITEM_RE.test(k))) return base;
-  if (base.steps.some((s) => s.op === "craft" && AXE_ITEM_RE.test(s.item))) return base;
-  let best: { prefix: Plan; view: WorldView; extraLogs: number; axe: string } | null = null;
-  for (const axe of ["stone_axe", "wooden_axe"]) {
-    if (axe === "stone_axe" && !["cobblestone", "cobbled_deepslate", "blackstone"].some((m) => (view.inventory[m] ?? 0) >= 3)) continue;
-    const ap = new Planner(book, view);
-    const prefix = ap.run([{ item: axe, count: 1 }], opts);
-    if (prefix.unresolved.length > 0 || prefix.steps.length === 0) continue;
-    const gathers = prefix.steps.filter((s) => s.op === "gather");
-    if (gathers.some((s) => s.op === "gather" && !LOG_ITEM_RE.test(s.item))) continue;
-    const extraLogs = gathers.reduce((n, s) => n + (s.op === "gather" ? s.count : 0), 0);
-    if (extraLogs > AXE_MAX_EXTRA_LOGS) continue;
-    // "cheap" = the time it saves on the logs beats the time it costs (logs gathered for it + its crafting steps)
-    const cost = extraLogs * AXE_LOG_COST_S + (prefix.steps.length - gathers.length) * AXE_STEP_COST_S;
-    if (logs * (axe === "stone_axe" ? AXE_SAVE_STONE_S : AXE_SAVE_WOODEN_S) <= cost) continue;
-    const placedTable = prefix.steps.some((s) => s.op === "place_station" && s.block === "crafting_table");
-    const v2: WorldView = { ...view, inventory: ap.inventoryAfter(prefix.steps), stations: { ...view.stations, crafting_table: view.stations.crafting_table || placedTable } };
-    if (!best || extraLogs < best.extraLogs) best = { prefix, view: v2, extraLogs, axe };
+const SPEEDUP_TOOLS: ReadonlyArray<{ kind: ToolKind; tools: readonly string[]; minBlocks: number }> = [
+  { kind: "pickaxe", tools: ["stone_pickaxe", "wooden_pickaxe"], minBlocks: 8 },
+  { kind: "axe", tools: ["stone_axe", "wooden_axe"], minBlocks: AXE_MIN_LOGS },
+  { kind: "shovel", tools: ["stone_shovel", "wooden_shovel"], minBlocks: 16 },
+];
+/** A speed-up's own gathers may add at most this many items (3 logs + 3 cobblestone: a stone pickaxe from nothing). */
+const SPEEDUP_MAX_EXTRA_ITEMS = 6;
+/** ...and the plan with it must be at least this many seconds faster than the plan without it. */
+const SPEEDUP_MIN_GAIN_S = 3;
+
+/** View after `steps` (planned by `p` from `view`) ran: their inventory, and any station they placed. */
+function viewAfter(p: Planner, view: WorldView, steps: readonly Step[]): WorldView {
+  const placed = (b: string) => steps.some((s) => s.op === "place_station" && s.block === b);
+  return {
+    ...view,
+    inventory: p.inventoryAfter(steps),
+    stations: { crafting_table: view.stations.crafting_table || placed("crafting_table"), furnace: view.stations.furnace || placed("furnace") },
+  };
+}
+
+/** Gathers that may be priced by a speed-up: no search (a tool that is only a speed-up never sends the bot exploring). */
+const searchFree = (steps: readonly Step[]): boolean => steps.every((s) => s.op !== "gather" || !s.searchHint);
+const gatheredItems = (steps: readonly Step[]): number => steps.reduce((n, s) => (s.op === "gather" ? n + s.count : n), 0);
+/** A speed-up is never bought with a tool of another kind (no wooden pickaxe just to reach a stone axe). */
+const onlyKind = (steps: readonly Step[], kind: ToolKind): boolean =>
+  steps.every((s) => s.op !== "craft" || !(TOOL_KINDS as readonly string[]).some((k) => k !== kind && s.item.endsWith(`_${k}`)));
+
+/** Blocks of `kind` work in `steps`: gathered items whose source digs faster with that tool, plus the staircases of underground searches (pickaxe). */
+function workFor(book: RecipeBook, view: WorldView, steps: readonly Step[], kind: ToolKind, bounded: boolean): { blocks: number; rep: string | null } {
+  let blocks = 0;
+  let rep: string | null = null;
+  for (const s of steps) {
+    if (s.op !== "gather" || !s.blocks[0]) continue;
+    if (book.digInfo(s.blocks[0])?.kind === kind) {
+      blocks += s.count;
+      rep ??= s.blocks[0];
+    }
+    if (kind === "pickaxe" && !bounded && s.searchHint?.kind === "underground" && s.searchHint.yRange) {
+      const c = tunnelCells(view.position.y, s.searchHint.yRange);
+      blocks += c.stone + c.deepslate;
+      rep ??= "stone";
+    }
   }
-  if (!best) return base;
-  const main = new Planner(book, best.view).run(goals, opts);
-  if (main.unresolved.length > 0) return base;
-  const steps = mergeSteps([...best.prefix.steps, ...main.steps]);
-  if (steps.length > (opts?.maxSteps ?? DEFAULT_MAX_STEPS)) return base;
+  return { blocks, rep };
+}
+
+/**
+ * Efficiency (v2 D21 #7, generalised): a player makes the right tool before a pile of work when it pays. For each
+ * speed-up kind (pickaxe, axe, shovel) with enough work in the plan, try "make a better tool first" (stone before
+ * wooden) and keep it when the whole plan, priced by `planSeconds` with the tools held at each step, gets faster by
+ * more than {@link SPEEDUP_MIN_GAIN_S}. A speed-up never searches (its gathers must be in view) and adds at most
+ * {@link SPEEDUP_MAX_EXTRA_ITEMS} gathered items. The main plan is re-made from the inventory the prefix leaves, so
+ * leftovers (planks, sticks, the table) are not double-counted. Requirements (a pickaxe for stone at all) are the
+ * planner's normal job; this pass only ever makes a plan faster, never possible.
+ *
+ * The old axe-only rule falls out of it: from an empty bag an axe pays from ~12-13 logs, with planks and a table at hand
+ * from 6 ({@link AXE_MIN_LOGS}). `opts.bounded` (role chores on a leash, no exploring) prices no staircases.
+ */
+function withSpeedups(book: RecipeBook, view: WorldView, goals: Goal[], opts: PlanOptions | undefined, base: Plan): Plan {
+  if (base.unresolved.length > 0 || base.steps.length === 0) return base;
+  const bounded = opts?.bounded === true;
+  const maxSteps = opts?.maxSteps ?? DEFAULT_MAX_STEPS;
+  let pre: Step[] = [];
+  let preView = view;
+  let cur = base.steps;
+  let curCost = planSeconds(book, view, cur, { bounded });
+  for (const { kind, tools, minBlocks } of SPEEDUP_TOOLS) {
+    const work = workFor(book, view, cur, kind, bounded);
+    if (work.blocks < minBlocks || !work.rep) continue;
+    // the best tool of this kind the plan already holds or makes: a candidate must beat it
+    const inPlan: Record<string, number> = { ...view.inventory };
+    for (const s of cur) if (s.op === "craft") inPlan[s.item] = (inPlan[s.item] ?? 0) + s.count;
+    const bestNow = digSeconds(book, work.rep, bestToolFor(book, inPlan, work.rep));
+    let best: { steps: Step[]; cost: number; prefix: Step[]; view: WorldView } | null = null;
+    for (const tool of tools) {
+      if (digSeconds(book, work.rep, tool) >= bestNow) continue;
+      const ap = new Planner(book, preView);
+      const prefix = ap.run([{ item: tool, count: 1 }], opts);
+      if (prefix.unresolved.length > 0 || prefix.steps.length === 0) continue;
+      if (!searchFree(prefix.steps) || !onlyKind(prefix.steps, kind) || gatheredItems(prefix.steps) > SPEEDUP_MAX_EXTRA_ITEMS) continue;
+      const nextView = viewAfter(ap, preView, prefix.steps);
+      const main = new Planner(book, nextView).run(goals, opts);
+      if (main.unresolved.length > 0) continue;
+      const steps = mergeSteps([...pre, ...prefix.steps, ...main.steps]);
+      if (steps.length > maxSteps) continue;
+      const cost = planSeconds(book, view, steps, { bounded });
+      if (!best || cost < best.cost) best = { steps, cost, prefix: prefix.steps, view: nextView };
+    }
+    if (!best || best.cost > curCost - SPEEDUP_MIN_GAIN_S) continue;
+    pre = [...pre, ...best.prefix];
+    preView = best.view;
+    cur = best.steps;
+    curCost = best.cost;
+  }
+  if (cur === base.steps) return base;
   const rawNeeds: Record<string, number> = {};
-  for (const s of steps) if (s.op === "gather" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
-  return { goals: base.goals, steps, rawNeeds, unresolved: [], summary: summarize(steps, []) };
+  for (const s of cur) if (s.op === "gather" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
+  return { goals: base.goals, steps: cur, rawNeeds, unresolved: [], summary: summarize(cur, []) };
+}
+
+/** What the find job is about to do, for {@link planFindTools}. */
+export interface FindToolSpec {
+  /** Every block that counts as the target (stone and deepslate variants). */
+  blocks: readonly string[];
+  action: "point" | "mine" | "report";
+  /** The search will dig a staircase down into this Y band (a deep ore that is not in view). */
+  tunnelBand?: readonly [number, number] | null;
+  /** The target is in view but may be buried: about this many cells of digging to reach it. */
+  digCells?: number;
+}
+
+/** Tools to make before a find job starts searching. */
+export interface ToolPrep {
+  /** Steps to run first (empty: nothing needed, or not worth it). */
+  plan: Plan;
+  /** The tool the steps make; null when there are none. */
+  tool: string | null;
+  /** True when the target can't be mined without it (a requirement), false when it only makes the digging faster. */
+  required: boolean;
+  /** Set when a required tool can't be had: why. The find must not start (it would search for 10 minutes and fail). */
+  refusal?: string;
+  /** One line for logs: what was decided and why. */
+  note: string;
+}
+
+const EMPTY_PLAN: Plan = { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" };
+
+/**
+ * Tool prep for the find job (it used to dig its staircase bare-handed: stone 7.5 s a block, deepslate 15 s).
+ * - action "mine" and the bag can't harvest the target: the harvest tool is a REQUIREMENT. Plan it (a stone pickaxe
+ *   rather than a wooden one when there is digging to do and stone also harvests it); if it can't be planned, refuse.
+ * - digging ahead and no fast enough pickaxe: a stone (else wooden) pickaxe is a SPEED-UP, made only when its plan needs
+ *   no search, adds few items and the seconds saved on the digging beat its cost (`planSeconds`).
+ */
+export function planFindTools(view: WorldView, spec: FindToolSpec, opts?: PlanOptions): ToolPrep {
+  const book = getRecipeBook();
+  if (view.gameMode === "creative") return { plan: EMPTY_PLAN, tool: null, required: false, note: "creative: no tools needed" };
+  const cells = spec.tunnelBand ? tunnelCells(view.position.y, spec.tunnelBand) : { stone: Math.max(0, Math.round(spec.digCells ?? 0)), deepslate: 0 };
+  const extraDig = { stone: cells.stone, deepslate: cells.deepslate };
+  const digging = cells.stone + cells.deepslate;
+
+  if (spec.action === "mine") {
+    const src = spec.blocks.map((b) => book.blockSource(b)).find((s) => s && s.tools !== null) ?? null;
+    if (src && src.tools && src.minTool && ![...src.tools].some((t) => (view.inventory[t] ?? 0) > 0)) {
+      const need = src.minTool;
+      const tries = digging >= 8 && src.tools.has("stone_pickaxe") && digSeconds(book, "stone", need) > digSeconds(book, "stone", "stone_pickaxe") ? ["stone_pickaxe", need] : [need];
+      let why = "";
+      for (const tool of tries) {
+        const p = plan([{ item: tool, count: 1 }], view, opts);
+        if (p.unresolved.length === 0 && p.steps.length > 0) return { plan: p, tool, required: true, note: `${src.block} needs ${need}; making ${tool} first` };
+        why ||= p.unresolved[0] ? `${p.unresolved[0].item}: ${p.unresolved[0].reason}` : "no plan";
+      }
+      return { plan: EMPTY_PLAN, tool: need, required: true, refusal: why, note: `${src.block} needs ${need}, which I can't get: ${why}` };
+    }
+  }
+
+  if (digging < 8) return { plan: EMPTY_PLAN, tool: null, required: false, note: `little digging expected (${digging} cells): no pickaxe needed` };
+  const baseCost = planSeconds(book, view, [], { extraDig });
+  const bestNow = digSeconds(book, "stone", bestToolFor(book, view.inventory, "stone"));
+  let best: { plan: Plan; tool: string; cost: number } | null = null;
+  for (const tool of ["stone_pickaxe", "wooden_pickaxe"]) {
+    if (digSeconds(book, "stone", tool) >= bestNow) continue;
+    const p = plan([{ item: tool, count: 1 }], view, opts);
+    if (p.unresolved.length > 0 || p.steps.length === 0 || !searchFree(p.steps) || !onlyKind(p.steps, "pickaxe") || gatheredItems(p.steps) > SPEEDUP_MAX_EXTRA_ITEMS) continue;
+    const cost = planSeconds(book, view, p.steps, { extraDig });
+    if (!best || cost < best.cost) best = { plan: p, tool, cost };
+  }
+  if (!best || best.cost > baseCost - SPEEDUP_MIN_GAIN_S) {
+    return { plan: EMPTY_PLAN, tool: null, required: false, note: best ? `a ${best.tool} would not pay for ${digging} cells` : `no quick pickaxe to make (or one already held) for ${digging} cells` };
+  }
+  return { plan: best.plan, tool: best.tool, required: false, note: `~${digging} cells to dig: ${best.tool} first saves ~${Math.round(baseCost - best.cost)} s` };
 }
 
 export const plan: PlanFn = (goals, view, opts) => {
@@ -618,7 +749,7 @@ export const plan: PlanFn = (goals, view, opts) => {
     return { goals: resolved.goals, steps: [], rawNeeds: {}, unresolved: resolved.bad, summary: "creative: use getItems" };
   }
   let result = planner.run(resolved.goals, opts);
-  if (resolved.bad.length === 0) result = withAxe(book, view, resolved.goals, opts, result);
+  if (resolved.bad.length === 0 && opts?.speedups !== false) result = withSpeedups(book, view, resolved.goals, opts, result);
   if (resolved.bad.length === 0) return result;
   const unresolved = [...resolved.bad, ...result.unresolved];
   return { ...result, unresolved, summary: summarize(result.steps, unresolved) };

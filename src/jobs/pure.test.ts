@@ -108,7 +108,7 @@ describe("explore helpers", () => {
     expect(targetY(70, undefined)).toBeNull();
   });
   it("only natural blocks are diggable", () => {
-    for (const n of ["stone", "deepslate", "dirt", "gravel", "iron_ore", "deepslate_coal_ore", "andesite"]) expect(isDiggableName(n)).toBe(true);
+    for (const n of ["stone", "deepslate", "dirt", "gravel", "iron_ore", "deepslate_coal_ore", "andesite", "oak_leaves"]) expect(isDiggableName(n)).toBe(true);
     for (const n of ["oak_planks", "chest", "spawner", "bedrock", "obsidian", "glass", "oak_door", "water"]) expect(isDiggableName(n)).toBe(false);
   });
   // tiny world: solid stone everywhere except what `over` overrides; y<=floor solid

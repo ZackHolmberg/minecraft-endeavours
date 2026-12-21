@@ -9,6 +9,7 @@
  * near the player within {@link PICKUP_WAIT_MS}; (extra) the item showing in the
  * player's visible equipment. The message reports which of these actually happened.
  */
+import { droppedItemOf } from "../../skills/dropped-item.js";
 import type { Bot } from "mineflayer";
 import type { Goal, Step } from "../../planner/types.js";
 import { getItems } from "../../skills/creative.js";
@@ -94,7 +95,7 @@ function itemEntities(bot: Bot): ItemEntity[] {
   const out: ItemEntity[] = [];
   for (const k of Object.keys(bot.entities)) {
     const e = bot.entities[k];
-    if (e && e.name === "item") out.push({ ...(e as unknown as ItemEntity), id: String(e.id ?? k), position: e.position, getDroppedItem: () => (e as unknown as ItemEntity).getDroppedItem?.() ?? null });
+    if (e && e.name === "item") out.push({ ...(e as unknown as ItemEntity), id: String(e.id ?? k), position: e.position, getDroppedItem: () => droppedItemOf(e) });
   }
   return out;
 }
@@ -128,6 +129,13 @@ export function createDeliver(bot: Bot): DeliverFn {
     // Track only item entities this toss creates: ids not present before it.
     const preexisting = new Set(itemEntities(bot).map((e) => e.id));
     const drops = new Map<string, TrackedDrop>();
+    /** Called right before the toss: stone dug on the walk to the player also drops cobblestone, so count from here, not from the start. */
+    const startBooks = (): void => {
+      drops.clear();
+      preexisting.clear();
+      for (const e of itemEntities(bot)) preexisting.add(e.id);
+      for (const g of goals) before.set(g.item, itemCount(bot, g.item));
+    };
     const track = (e: ItemEntity): void => {
       if (preexisting.has(e.id) || drops.has(e.id)) return;
       if (e.position.distanceTo(bot.entity.position) > NEAR) return;
@@ -136,8 +144,10 @@ export function createDeliver(bot: Bot): DeliverFn {
       drops.set(e.id, { id: e.id, item: it?.name ?? null, count: it?.count ?? null, status: "ground" });
     };
     const onSpawn = (e: { id: number; name?: string; position: ItemEntity["position"]; getDroppedItem?: ItemEntity["getDroppedItem"] }): void => {
-      if (e.name === "item") track({ id: String(e.id), position: e.position, getDroppedItem: () => e.getDroppedItem?.() ?? null });
+      if (e.name === "item") track({ id: String(e.id), position: e.position, getDroppedItem: () => droppedItemOf(e) });
     };
+    /** A drop that turned out to be another item (dirt dug on the walk to the player): not part of the hand-over. True when dropped from the books. */
+    const notOurs = (id: string, it: { name: string } | null): boolean => it !== null && !names.has(it.name) && drops.delete(id);
     const onGone = (e: { id: number }): void => {
       const d = drops.get(String(e.id));
       if (d && d.status === "ground") d.status = "gone";
@@ -145,6 +155,7 @@ export function createDeliver(bot: Bot): DeliverFn {
     const onCollect = (collector: { username?: string; id?: number }, collected: { id: number }): void => {
       const d = drops.get(String(collected.id));
       if (!d || (d.status !== "ground" && d.status !== "gone")) return;
+      if (notOurs(d.id, droppedItemOf(collected))) return; // its name is unknown at spawn, but known by now
       d.status = collector.username === bot.username || collector.id === bot.entity?.id ? "bot" : collector.username === player ? "player" : "other";
     };
     const emitter = bot as unknown as { on?: (ev: string, fn: (...a: never[]) => void) => void; removeListener?: (ev: string, fn: (...a: never[]) => void) => void };
@@ -155,7 +166,7 @@ export function createDeliver(bot: Bot): DeliverFn {
       emitter.on!("playerCollect", onCollect as never);
     }
     try {
-      const r = await tracked(bot, "giveItemsTo", { player, items: goals.map((g) => ({ item: g.item, count: g.count })) }, (p) => giveItemsTo(bot, p));
+      const r = await tracked(bot, "giveItemsTo", { player, items: goals.map((g) => ({ item: g.item, count: g.count })) }, (p) => giveItemsTo(bot, p, { onToss: startBooks }));
       if (ctx.signal.aborted) return failed("cancelled", "job cancelled");
       if (!r.ok) return failed("unreachable", `couldn't hand over to ${player}: ${r.message}`);
       for (const e of itemEntities(bot)) track(e); // spawn events we may have missed (or no event support)
@@ -167,8 +178,8 @@ export function createDeliver(bot: Bot): DeliverFn {
       const settle = (): void => {
         for (const d of drops.values()) {
           if (d.status === "ground" && !bot.entities[d.id]) d.status = "gone";
-          const e = bot.entities[d.id] as { getDroppedItem?: () => { name: string; count: number } | null } | undefined;
-          const it = e?.getDroppedItem?.();
+          const it = droppedItemOf(bot.entities[d.id]);
+          if (notOurs(d.id, it)) continue;
           if (it) {
             d.item = it.name;
             d.count = it.count;

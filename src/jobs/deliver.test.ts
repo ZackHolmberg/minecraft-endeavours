@@ -159,6 +159,48 @@ describe("createDeliver with entity events (M6)", () => {
     }
   });
 
+  it("dirt it dug and picked up on the walk to the player is not the hand-over coming back (its name is unknown at spawn)", async () => {
+    const { createDeliver } = await import("./steps/deliver.js");
+    const bot = new FakeBot();
+    giveMock.mockImplementationOnce(async () => {
+      bot.emit("entitySpawn", item(90, null));
+      bot.emit("playerCollect", { username: "Steve", id: 1 }, item(90, "dirt", 1));
+      bot.inv["bread"] = 3;
+      bot.entities["100"] = item(100, "bread", 3);
+      bot.emit("entitySpawn", bot.entities["100"]);
+      setTimeout(() => {
+        bot.emit("playerCollect", { username: "Alex", id: 7 }, bot.entities["100"]);
+        delete bot.entities["100"];
+      }, 100);
+      return { ok: true, message: "gave" };
+    });
+    const res = await createDeliver(bot as unknown as Bot)("Alex", [{ item: "bread", count: 3 }], ctx);
+    expect(res).toMatchObject({ ok: true });
+    expect((res as { detail: string }).detail).toMatch(/Alex picked it up/);
+  });
+
+  it("cobblestone dug on the walk is not the toss coming back, nor does it make the toss look short (counting starts at the toss)", async () => {
+    const { createDeliver } = await import("./steps/deliver.js");
+    const bot = new FakeBot();
+    giveMock.mockImplementationOnce(async (_bot: unknown, _p: unknown, opts: { onToss(): void }) => {
+      bot.emit("entitySpawn", item(90, "bread", 2)); // same item as the goods, picked up on the way
+      bot.emit("playerCollect", { username: "Steve", id: 1 }, item(90, "bread", 2));
+      bot.inv["bread"] = 8;
+      opts.onToss();
+      bot.inv["bread"] = 5;
+      bot.entities["100"] = item(100, "bread", 3);
+      bot.emit("entitySpawn", bot.entities["100"]);
+      setTimeout(() => {
+        bot.emit("playerCollect", { username: "Alex", id: 7 }, bot.entities["100"]);
+        delete bot.entities["100"];
+      }, 100);
+      return { ok: true, message: "gave" };
+    });
+    const res = await createDeliver(bot as unknown as Bot)("Alex", [{ item: "bread", count: 3 }], ctx);
+    expect(res).toMatchObject({ ok: true });
+    expect((res as { detail: string }).detail).toMatch(/Alex picked it up/);
+  });
+
   it("reports that the bot picked its own toss back up", async () => {
     const { createDeliver } = await import("./steps/deliver.js");
     const bot = new FakeBot();

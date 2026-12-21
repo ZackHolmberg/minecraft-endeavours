@@ -3,7 +3,7 @@
  * Loaded once per version. Pure data; no planning state here (see plan.ts / availability.ts).
  */
 import minecraftData from "minecraft-data";
-import { CROP_DROPS, parseTool, ACQUIRE_LADDER } from "./knowledge/index.js";
+import { CROP_DROPS, parseTool, ACQUIRE_LADDER, chanceSourcesOf, type ToolKind } from "./knowledge/index.js";
 
 export const DEFAULT_MC_VERSION = "1.21.9";
 
@@ -115,8 +115,55 @@ export class RecipeBook {
     for (const c of Object.values(CROP_DROPS)) {
       if (c.item === item && !out.some((s) => s.block === c.block)) out.push(this.toSource(c.block, undefined));
     }
+    // Chance drops minecraft-data leaves out (grass → wheat seeds): listed first, in the table's most-common-first order.
+    const chance = chanceSourcesOf(item).filter((b) => this.hasBlock(b));
+    if (chance.length > 0) {
+      const rest = out.filter((s) => !chance.includes(s.block));
+      out.length = 0;
+      for (const b of chance) out.push(this.toSource(b, this.d.blocksByName[b]?.harvestTools));
+      out.push(...rest);
+    }
     this.sourceCache.set(item, out);
     return out;
+  }
+
+  /**
+   * Digging data of a block: hardness, the tool kind that digs it faster (from `harvestTools`, else the
+   * `mineable/<kind>` material tag), and the tools that can harvest it (null: anything, the hand included).
+   */
+  digInfo(block: string): { hardness: number; kind: ToolKind | null; harvest: ReadonlySet<string> | null } | null {
+    const b = this.d.blocksByName[block];
+    if (!b) return null;
+    const src = this.toSource(block, b.harvestTools);
+    let kind: ToolKind | null = null;
+    const first = src.tools ? [...src.tools][0] : undefined;
+    if (first) kind = parseTool(first)?.kind ?? null;
+    if (!kind) {
+      const m = /mineable\/(pickaxe|axe|shovel|hoe)/.exec(b.material ?? "");
+      kind = (m?.[1] as ToolKind | undefined) ?? null;
+    }
+    return { hardness: b.hardness ?? 0, kind, harvest: src.tools };
+  }
+
+  /** Mining speed of `tool` on `block` (1 for the hand or a tool of the wrong kind; no Efficiency). */
+  toolSpeed(block: string, tool: string | null): number {
+    if (tool === null) return 1;
+    const b = this.d.blocksByName[block];
+    const id = this.d.itemsByName[tool]?.id;
+    if (!b || id === undefined) return 1;
+    const mats = this.d.materials as Record<string, Record<string, number> | undefined>;
+    const direct = mats[b.material ?? ""]?.[String(id)];
+    if (direct !== undefined) return direct;
+    const kind = this.digInfo(block)?.kind;
+    const tk = parseTool(tool)?.kind;
+    if (!kind || tk !== kind) return 1;
+    return mats[`mineable/${kind}`]?.[String(id)] ?? 1;
+  }
+
+  /** Harvest requirement of one block (the tools that can harvest it, the cheapest to acquire); null for an unknown block. */
+  blockSource(block: string): BlockSource | null {
+    const b = this.d.blocksByName[block];
+    return b ? this.toSource(block, b.harvestTools) : null;
   }
 
   private toSource(block: string, harvest: Record<string, boolean> | undefined): BlockSource {

@@ -52,6 +52,8 @@ export interface FindState {
   found?: { x: number; y: number; z: number; block: string };
   /** One-line outcome for the job event ("standing next to it", "mined 3"). */
   result?: string;
+  /** Set when the job first makes a tool (its steps are the job's plan): which, and whether the target needs it at all. */
+  prep?: { tool: string; required: boolean };
 }
 
 /** How a find run ended. */
@@ -152,6 +154,8 @@ export interface Job {
   exhausted?: Exhausted;
   /** Surface relocations done this job (bounded by `MAX_RELOCATIONS`). */
   relocations?: number;
+  /** A step failed and the job re-planned: from then on plans leave out optional speed-up tools. */
+  noSpeedups?: boolean;
 }
 
 /** What `achieve` returns to Haiku (JSON-stringified into the tool result). */

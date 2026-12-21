@@ -715,12 +715,12 @@ Sleeps in a bed within reach, else digs a sealed 1x2 pocket into the ground or a
 find(bot, { block: string, action?: "point" | "mine" | "report", count?: number /* mine: 1..16 */ }): Promise<SkillResult>
 ```
 
-`block` = a block id (`diamond_ore`, `oak_log`) or an ore word (`diamond`, `iron`); ores expand to the stone + deepslate variants. Starts a `find` job (JOBS.md *Find job*): remembered sightings, then everything in the loaded chunks, then exploring (deep ores: a staircase down to the ore's Y band + branch tunnel, relocating off water first; surface blocks: a spiral walk); max 250 blocks from the start, ~10 min. `point` (default) = stand next to it, don't mine; `mine` = mine `count`; `report` = coordinates only. Works in creative (where `achieve` just `getItems`).
+`block` = a block id (`diamond_ore`, `oak_log`) or an ore word (`diamond`, `iron`); ores expand to the stone + deepslate variants. Starts a `find` job (JOBS.md *Find job*): remembered sightings, then everything in the loaded chunks, then exploring (deep ores: a staircase down to the ore's Y band + branch tunnel, relocating off water first; surface blocks: a spiral walk); max 250 blocks from the start, ~10 min. `point` (default) = stand next to it, don't mine; `mine` = mine `count`; `report` = coordinates only. Works in creative (where `achieve` just `getItems`). In survival it makes tools first (JOBS.md *Tool prep*): the pickaxe `mine` needs (a requirement), or a stone/wooden pickaxe before a long staircase (a speed-up, only when it pays).
 
 | | |
 |---|---|
-| Success | `find started: point out diamond_ore (…). It runs in the background …`; ends `[job finished] found diamond_ore at x, y, z (…)` |
-| Failures | `"<x>" isn't a block I know (did you mean …)` · `action must be one of point, mine, report` · `the job runner isn't available right now` · later `[job failed] find … — failure: no_source — no reachable <block> found within 250 blocks of where I started …` / `missing_tool` (found it, can't mine it: needs the right pickaxe; the message has the coordinates) |
+| Success | `find started: point out diamond_ore (…). First it makes a stone_pickaxe (digging is much faster with it). It runs in the background …`; ends `[job finished] found diamond_ore at x, y, z (…). … I made a stone_pickaxe first …` |
+| Failures | `"<x>" isn't a block I know (did you mean …)` · `action must be one of point, mine, report` · `the job runner isn't available right now` · `not started: mining <block> needs a <tool> and I can't get one (…)` · later `[job failed] find … — failure: no_source — no reachable <block> found within 250 blocks of where I started …` / `missing_tool` (found it, can't mine it: needs the right pickaxe; the message has the coordinates) |
 
 ### `cancelJob` — abandon the running job
 

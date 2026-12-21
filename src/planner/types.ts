@@ -118,6 +118,14 @@ export interface StepFailure {
 export interface PlanOptions {
   /** Upper bound on emitted steps before giving up as too deep (default 200). */
   maxSteps?: number;
+  /**
+   * Role chores on a leash (v2/SURVIVALIST.md §4): the search stays inside the leash and never explores, so the
+   * speed-up pass prices no staircases for underground search hints. Nothing sets it yet; the role's runner wiring
+   * (cap the scan, no widen / explore / relocate) comes with the survivalist's bounded-chores slice.
+   */
+  bounded?: boolean;
+  /** false: only the tools the goal needs, no optional speed-up tools (a re-plan after a failed step). Default true. */
+  speedups?: boolean;
 }
 
 export type PlanFn = (goals: Goal[], view: WorldView, opts?: PlanOptions) => Plan;

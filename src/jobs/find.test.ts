@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { TelemetryInput } from "../observability/telemetry.js";
 import { formatJobEvent, jobContextLines, jobLabel } from "./describe.js";
 import { candKey, FIND_MAX_FROM_START, isMineableFindTarget, mineRefusal, planFind, rankFindCandidates, resolveFindTarget } from "./find.js";
-import { JobRunner, type FindRunContext, type RunnerDeps } from "./runner.js";
+import { JobRunner, findToolSpec, type FindRunContext, type RunnerDeps } from "./runner.js";
+import { digTimeoutFor } from "./explore.js";
+import type { Step } from "../planner/types.js";
+import type { ToolPrep } from "../planner/plan.js";
 import { find as findTool, shouldCancelJobFor } from "./tools.js";
 import { registerJobRunner, unregisterJobRunner } from "./registry.js";
 import type { Bot } from "mineflayer";
@@ -61,17 +64,25 @@ interface H {
   ctxs: FindRunContext[];
   specs: FindState[];
   resolve: (o: FindOutcome) => void;
+  /** Order of what ran: "step:<item>" for tool-prep steps, "find" when the search started. */
+  order: string[];
 }
 
-function harness(opts: { find?: boolean } = {}): H {
-  const h: H = { events: [], ended: [], stops: 0, ctxs: [], specs: [], resolve: () => {}, runner: null as never };
+function harness(opts: { find?: boolean; prep?: ToolPrep; failStep?: string } = {}): H {
+  const h: H = { events: [], ended: [], stops: 0, ctxs: [], specs: [], resolve: () => {}, runner: null as never, order: [] };
   const deps: RunnerDeps = {
     username: "bot",
-    plan: () => ({ goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" }),
+    // a tool that keeps failing is still missing on every re-plan
+    plan: () => (opts.failStep && opts.prep ? opts.prep.plan : { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" }),
     buildView: async () => ({}) as never,
-    execute: async () => ({ ok: true, detail: "ok" }),
+    execute: async (step: Step) => {
+      h.order.push(`step:${"item" in step ? step.item : step.op}`);
+      if (opts.failStep && "item" in step && step.item === opts.failStep) return { ok: false, failure: { kind: "unreachable", step, detail: "stuck in a hole", attempts: 1 } };
+      return { ok: true, detail: "ok" };
+    },
     explore: async () => ({ found: false, detail: "" }),
     countItem: () => 0,
+    ...(opts.prep ? { planFindTools: () => opts.prep! } : {}),
     requestStop: () => {
       h.stops++;
     },
@@ -84,6 +95,7 @@ function harness(opts: { find?: boolean } = {}): H {
       : {
           find: {
             run: (spec, ctx) => {
+              h.order.push("find");
               h.specs.push(spec);
               h.ctxs.push(ctx);
               return new Promise<FindOutcome>((resolve) => {
@@ -216,5 +228,91 @@ describe("find action mine: natural blocks only (live-polish review M3)", () => 
     } finally {
       await unregisterJobRunner("Finder");
     }
+  });
+});
+
+describe("find tool prep: a pickaxe before digging (requirement vs speed-up)", () => {
+  const prepPlan = (tool: string) => ({
+    goals: [{ item: tool, count: 1 }],
+    steps: [
+      { op: "gather", item: "oak_log", count: 3, blocks: ["oak_log"], tool: null },
+      { op: "craft", item: tool, count: 1, crafts: 1, table: true },
+    ] as Step[],
+    rawNeeds: { oak_log: 3 },
+    unresolved: [],
+    summary: `gather 3 oak_log → craft 1 ${tool} (2 steps)`,
+  });
+
+  it("runs the prep steps first, then searches; the job's goal is the tool and the event says it was made", async () => {
+    const h = harness({ prep: { plan: prepPlan("stone_pickaxe"), tool: "stone_pickaxe", required: false, note: "speed-up" } });
+    const res = await h.runner.startFind({ ...SPEC }, "Alex");
+    expect(res.ok).toBe(true);
+    expect(res.message).toContain("first make a stone_pickaxe (digging is much faster with it)");
+    const job = h.runner.current()!;
+    expect(job.goals).toEqual([{ item: "stone_pickaxe", count: 1 }]);
+    expect(job.find!.prep).toEqual({ tool: "stone_pickaxe", required: false });
+    await until(() => h.order.includes("find"));
+    expect(h.order).toEqual(["step:oak_log", "step:stone_pickaxe", "find"]);
+    h.resolve({ ok: true, detail: "standing next to it", found: { x: 1, y: -50, z: 2, block: "diamond_ore" } });
+    await until(() => h.ended.length === 1);
+    expect(formatJobEvent(h.runner.current()!)).toContain("I made a stone_pickaxe first");
+  });
+
+  it("an optional tool that can't be made is skipped after one retry: the search still runs and nothing claims it was made", async () => {
+    const h = harness({ prep: { plan: prepPlan("stone_pickaxe"), tool: "stone_pickaxe", required: false, note: "speed-up" }, failStep: "stone_pickaxe" });
+    await h.runner.startFind({ ...SPEC }, "Alex");
+    await until(() => h.order.includes("find"));
+    expect(h.order).toEqual(["step:oak_log", "step:stone_pickaxe", "step:stone_pickaxe", "find"]);
+    h.resolve({ ok: true, detail: "standing next to it", found: { x: 1, y: -50, z: 2, block: "diamond_ore" } });
+    await until(() => h.ended.length === 1);
+    expect(h.runner.current()!.status).toBe("done");
+    expect(formatJobEvent(h.runner.current()!)).not.toContain("I made a");
+  });
+
+  it("a required tool that can't be made ends the job without searching", async () => {
+    const h = harness({ prep: { plan: prepPlan("iron_pickaxe"), tool: "iron_pickaxe", required: true, note: "needs iron" }, failStep: "iron_pickaxe" });
+    await h.runner.startFind({ ...SPEC, action: "mine" }, null);
+    await until(() => h.order.filter((o) => o === "step:iron_pickaxe").length >= 2);
+    await until(() => h.ended.length === 1);
+    expect(h.ended[0]!.status).toBe("failed");
+    expect(h.order).not.toContain("find");
+  });
+
+  it("a required tool says so; one that can't be had refuses the find before any searching", async () => {
+    const need = harness({ prep: { plan: prepPlan("iron_pickaxe"), tool: "iron_pickaxe", required: true, note: "needs iron" } });
+    expect((await need.runner.startFind({ ...SPEC, action: "mine" }, null)).message).toContain("(needed to mine it)");
+
+    const h = harness({ prep: { plan: { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" }, tool: "iron_pickaxe", required: true, refusal: "raw_iron: no_source", note: "x" } });
+    const res = await h.runner.startFind({ ...SPEC, action: "mine" }, null);
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/needs a iron_pickaxe and I can't get one \(raw_iron: no_source\)/);
+    expect(h.runner.current()).toBeNull();
+    expect(h.order).toEqual([]);
+  });
+
+  it("no prep steps: the search starts at once with the full 10 minutes", async () => {
+    const h = harness({ prep: { plan: { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" }, tool: null, required: false, note: "held" } });
+    await h.runner.startFind({ ...SPEC }, null);
+    await until(() => h.ctxs.length === 1);
+    expect(h.runner.current()!.goals).toEqual([]);
+    expect(h.ctxs[0]!.deadline - h.runner.current()!.startedAt).toBeLessThanOrEqual(10 * 60_000);
+    expect(h.ctxs[0]!.deadline - h.runner.current()!.startedAt).toBeGreaterThan(10 * 60_000 - 1_000);
+  });
+
+  it("findToolSpec reads the digging ahead from the view", () => {
+    const view = (near: Record<string, number>) => ({ nearbyBlocks: Object.fromEntries(Object.entries(near).map(([k, d]) => [k, { count: 1, nearest: d }])) }) as never;
+    expect(findToolSpec({ blocks: SPEC.blocks, action: "point" }, view({}))).toMatchObject({ tunnelBand: [-64, -48] });
+    expect(findToolSpec({ blocks: SPEC.blocks, action: "point" }, view({ deepslate_diamond_ore: 23.4 }))).toMatchObject({ digCells: 23 });
+    expect(findToolSpec({ blocks: SPEC.blocks, action: "report" }, view({ diamond_ore: 23 }))).toMatchObject({ digCells: 0 });
+    const coal = findToolSpec({ blocks: ["coal_ore", "deepslate_coal_ore"], action: "mine" }, view({}));
+    expect(coal.tunnelBand).toBeUndefined();
+    expect(coal.digCells).toBeUndefined();
+  });
+
+  it("explorer dig timeout scales with the expected dig time (bare-handed deepslate is 15 s, the old flat timeout)", () => {
+    expect(digTimeoutFor(600)).toBe(15_000);
+    expect(digTimeoutFor(15_000)).toBe(32_000);
+    expect(digTimeoutFor(60_000)).toBe(45_000);
+    expect(digTimeoutFor(Number.NaN)).toBe(15_000);
   });
 });

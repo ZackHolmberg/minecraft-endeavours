@@ -18,7 +18,7 @@
 import type { Facing } from "../build/types.js";
 import { stepOutputItem, describeStep, goalsText, jobLabel } from "./describe.js";
 import { FOLLOW_MAX_MS } from "./follow.js";
-import { FIND_MAX_MS } from "./find.js";
+import { FIND_MAX_MS, planFind } from "./find.js";
 import { planReservations } from "./reserve.js";
 import { emptyExhausted, excludeFor, noteExhausted, type ExcludeFn } from "./exhausted.js";
 import { inNightWindow, shelterGeometry, type ShelterGeometry } from "./night.js";
@@ -35,6 +35,7 @@ import {
 } from "./recovery.js";
 import { isGoalTag } from "../planner/knowledge/tags.js";
 import type { FailureKind, Goal, PlanFn, Plan, Step, StepFailure, WorldView } from "../planner/types.js";
+import type { FindToolSpec, ToolPrep } from "../planner/plan.js";
 import type { TelemetryInput } from "../observability/telemetry.js";
 import type { StopReason } from "../state/cancellation.js";
 import type { AchieveResult, BuildOutcome, BuildPrep, BuildSpec, FindOutcome, FindState, FollowOutcome, FollowState, Job, JobStatus, JobStepFailure, ScaffoldCell, StepResult } from "./types.js";
@@ -172,6 +173,11 @@ export interface RunnerDeps {
   follow?: FollowDeps;
   /** Find job (live polish C): locate a block (ore) and point / mine / report it. Absent => `startFind` refuses. */
   find?: FindDeps;
+  /**
+   * Tools to make before a find searches (planner `planFindTools`): the harvest tool for action "mine" (required; a
+   * refusal stops the find starting), else a pickaxe when there is digging ahead and it pays. Absent => no prep.
+   */
+  planFindTools?: (view: WorldView, spec: FindToolSpec) => ToolPrep;
   /** Slice 2c-B: night survival (sleep / wait in the shelter). Absent ⇒ `surviveNight` refuses. */
   night?: NightDeps;
   /** Inventory count of an item (postcondition baselines). */
@@ -208,6 +214,8 @@ export interface RunnerDeps {
 }
 
 export const JOB_MAX_MS = 30 * 60_000;
+/** A find whose tool prep ran long still gets at least this long to search. */
+export const MIN_FIND_AFTER_PREP_MS = 3 * 60_000;
 /** Build phase budget (placing is the slow part; materials have their own step timeouts). */
 export const BUILD_TIMEOUT_MS = 14 * 60_000;
 /** Structures (up to ~4000 blocks at ~0.5 s each in creative) get a longer job and attempt budget. */
@@ -345,24 +353,40 @@ export class JobRunner {
     if (this.isRunning()) await this.cancel("replaced by a new job");
     await this.settleReclaim();
     if (this.disposed) return { ok: false, jobId: null, message: "job runner is shut down" };
+    // Tools first, like a player: the pickaxe the target needs (action mine), or one that makes the staircase fast.
+    let prep: ToolPrep | null = null;
+    if (this.deps.planFindTools) {
+      const epoch = this.stopEpoch;
+      const view = await this.deps.buildView([{ item: "stone_pickaxe", count: 1 }], SCAN_RADII[0]);
+      if (this.disposed) return { ok: false, jobId: null, message: "job runner is shut down" };
+      if (this.stopEpoch !== epoch) return { ok: false, jobId: null, message: "not started: a stop request arrived while the search was being planned" };
+      prep = this.deps.planFindTools(view, findToolSpec(spec, view));
+      console.log(`[${this.deps.username}] find ${spec.block} tool prep: ${prep.note}`);
+      if (prep.refusal) {
+        return { ok: false, jobId: null, message: `not started: mining ${spec.block} needs a ${prep.tool} and I can't get one (${prep.refusal}). Tell the player what's missing; I can still point it out or report where it is without mining it.` };
+      }
+    }
     const now = this.now();
-    const summary = `find ${spec.block} (${spec.action})`;
+    const plan: Plan = prep?.plan ?? { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" };
+    const tool = prep && plan.steps.length > 0 ? prep.tool : null;
+    const why = prep?.required ? "needed to mine it" : "digging is much faster with it";
+    const summary = `find ${spec.block} (${spec.action})${tool ? `; first make a ${tool} (${why}): ${plan.summary}` : ""}`;
     const job: Job = {
       id: newJobId(now),
       kind: "find",
-      goals: [],
+      goals: tool ? [{ item: tool, count: 1 }] : [],
       requestedBy,
       status: "running",
       startedAt: now,
       endedAt: null,
-      plan: { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" },
+      plan,
       stepIndex: 0,
       replans: 0,
-      progress: `looking for ${spec.block}`,
+      progress: tool && plan.steps[0] ? `making a ${tool} first, 1/${plan.steps.length}: ${describeStep(plan.steps[0])}` : `looking for ${spec.block}`,
       failure: null,
-      find: { ...spec },
+      find: { ...spec, ...(tool ? { prep: { tool, required: prep!.required } } : {}) },
     };
-    return this.launch(job, summary, {}, (j, c) => this.runFindJob(j, c));
+    return this.launch(job, summary, plan.rawNeeds, (j, c) => this.runFindJob(j, c));
   }
 
   private async startFollowInner(spec: FollowState, requestedBy: string | null): Promise<AchieveResult> {
@@ -797,7 +821,11 @@ export class JobRunner {
    * (failed / cancelled). Does not finish the job on success: the caller decides
    * what comes next (deliver, build).
    */
-  private async runGoals(job: Job, ctrl: AbortController): Promise<"met" | "ended"> {
+  /**
+   * `optional`: the goals are a nice-to-have (a pickaxe that only makes the digging faster). One retry, then "skipped":
+   * no re-plans, no relocating, and the job itself goes on. Death and stops still end the job.
+   */
+  private async runGoals(job: Job, ctrl: AbortController, optional = false): Promise<"met" | "ended" | "skipped"> {
     const episodes = new Map<string, Episode>();
     // Block types gathers could not reach during this job; fed to the planner on every re-plan.
     const avoid = new Set<string>();
@@ -814,6 +842,7 @@ export class JobRunner {
 
       // Plan exhausted: verify against a fresh view (re-plan finds drift).
       if (job.stepIndex >= job.plan.steps.length) {
+        if (optional) return "met";
         const verdict = await this.replan(job, scanRadius, "verify", avoid);
         if (verdict === "done") return "met";
         if (verdict === "failed") return "ended";
@@ -843,6 +872,10 @@ export class JobRunner {
 
       const failure: JobStepFailure = { ...res.failure, attempts: ep.fails + 1 };
       const rung = decideRecovery(failure, step, ep, MAX_REPLANS - job.replans, this.deps.relocate ? MAX_RELOCATIONS - (job.relocations ?? 0) : 0);
+      if (optional && rung.rung !== "cancel" && rung.rung !== "retry") {
+        this.deps.record({ kind: "recovery", jobId: job.id, rung: "skip", detail: `optional, going on without it: ${failure.kind}: ${failure.detail}`.slice(0, 200) });
+        return "skipped";
+      }
       if (rung.rung !== "relocate") {
         // The positions stay remembered either way; the species is avoided only once relocating is out of the question.
         if (failure.positions?.length) {
@@ -880,6 +913,7 @@ export class JobRunner {
           this.setProgress(job, `step ${job.stepIndex + 1}/${job.plan.steps.length}: ${describeStep(step)} (widening search to ${rung.radius})`);
           break;
         case "replan": {
+          job.noSpeedups = true; // whatever failed, do not plan the same optional tool again
           const verdict = await this.replan(job, scanRadius, rung.detail, avoid);
           if (verdict === "continue") for (const e of episodes.values()) e.baseline = null; // inventory changed: re-baseline lazily
           if (verdict === "done") return "met";
@@ -950,7 +984,7 @@ export class JobRunner {
       return "failed";
     }
     if (job.status !== "running") return "failed";
-    const plan: Plan = this.deps.plan(job.generic ?? job.goals, view);
+    const plan: Plan = this.deps.plan(job.generic ?? job.goals, view, job.noSpeedups ? { speedups: false } : undefined);
     if (job.generic && plan.goals.length > 0) job.goals = plan.goals; // latest concrete resolution (a hand-over delivers this)
     if (plan.steps.length === 0) {
       if (plan.unresolved.length === 0) return "done";
@@ -1165,12 +1199,28 @@ export class JobRunner {
       this.finish(job, "failed", { kind: "internal", step: PHASE_STEP, detail: "searching isn't available", attempts: 1 });
       return;
     }
+    // Tool prep (a pickaxe first): the normal plan loop with its recovery ladder, inside this job.
+    let searchStart = job.startedAt;
+    if (job.plan.steps.length > 0 && job.stepIndex < job.plan.steps.length) {
+      const optional = spec.prep?.required === false;
+      const r = await this.runGoals(job, ctrl, optional);
+      if (r === "ended") return;
+      if (r === "skipped") {
+        console.log(`[${this.deps.username}] find ${spec.block}: no ${spec.prep?.tool ?? "tool"} (it only makes the digging faster); searching without it`);
+        delete spec.prep;
+        job.stepIndex = job.plan.steps.length;
+      }
+      this.setProgress(job, `${spec.prep ? `made a ${spec.prep.tool}; ` : ""}looking for ${spec.block}`);
+      searchStart = this.now();
+    }
+    // The search gets its usual 10 minutes, less whatever the prep took beyond the job cap (never under 3 minutes).
+    const budget = Math.max(MIN_FIND_AFTER_PREP_MS, Math.min(FIND_MAX_MS, job.startedAt + JOB_MAX_MS - searchStart));
     let outcome: FindOutcome | null = null;
-    const res = await this.timed(PHASE_STEP, `finding ${spec.block}`, FIND_MAX_MS, async () => {
+    const res = await this.timed(PHASE_STEP, `finding ${spec.block}`, budget, async () => {
       outcome = await find.run(spec, {
         signal: ctrl.signal,
         jobId: job.id,
-        deadline: job.startedAt + FIND_MAX_MS,
+        deadline: searchStart + budget,
         record: (e) => this.deps.record(e),
         progress: (text) => this.setProgress(job, text),
       });
@@ -1434,6 +1484,20 @@ export class JobRunner {
     const parts = [...byItem.entries()].map(([item, cs]) => `${cs.length} ${item} at ${cs.slice(0, 3).map((c) => `(${c.x}, ${c.y}, ${c.z})`).join(", ")}${cs.length > 3 ? ", ..." : ""}`);
     return ` (left ${parts.join("; ")}; will be removed on the next build)`;
   }
+}
+
+/**
+ * What a find is about to dig, read from the view, for its tool prep: a deep ore out of sight means a staircase down to
+ * its Y band; one in view (point / mine) means about its distance in cells (it may be buried); a surface target, or a
+ * report of a block already in view, means no digging worth a pickaxe.
+ */
+export function findToolSpec(spec: Pick<FindState, "blocks" | "action">, view: WorldView): FindToolSpec {
+  const base = { blocks: spec.blocks, action: spec.action };
+  const fp = planFind(spec.blocks);
+  if (fp.kind !== "underground") return base;
+  const seen = spec.blocks.map((b) => view.nearbyBlocks?.[b]?.nearest).filter((d): d is number => d !== undefined);
+  if (seen.length === 0) return { ...base, tunnelBand: fp.yRange ?? null };
+  return { ...base, digCells: spec.action === "report" ? 0 : Math.round(Math.min(...seen)) };
 }
 
 function refused(plan: Plan): AchieveResult {

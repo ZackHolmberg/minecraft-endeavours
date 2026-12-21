@@ -299,10 +299,12 @@ export async function find(bot: Bot, { block, action = "point", count = 1 }: Fin
   const requester = getCurrentConversationPartner(bot.username) ?? null;
   const n = Math.max(1, Math.min(FIND_MAX_COUNT, Math.floor(count)));
   const res = await runner.startFind({ block: target.name, blocks: target.blocks, action, count: n }, requester);
+  const prep = res.ok ? runner.current?.()?.find?.prep : undefined; // test doubles may lack current()
+  const first = prep ? ` First it makes a ${prep.tool} (${prep.required ? "needed to mine it" : "digging is much faster with it"}).` : "";
   return {
     ok: res.ok,
     message: res.ok
-      ? `find started: ${action === "mine" ? `mine ${n} ${target.name}` : action === "point" ? `point out ${target.name} (stand next to it, don't mine it)` : `report where ${target.name} is`}. It runs in the background (up to ~10 minutes: checks what's known, then explores — digging a staircase down for ores); reply briefly and end your turn — you get '[job finished]' or '[job failed]'. Don't call movement/mining tools while it runs (that cancels it).`
+      ? `find started: ${action === "mine" ? `mine ${n} ${target.name}` : action === "point" ? `point out ${target.name} (stand next to it, don't mine it)` : `report where ${target.name} is`}.${first} It runs in the background (up to ~10 minutes: checks what's known, then explores — digging a staircase down for ores); reply briefly and end your turn — you get '[job finished]' or '[job failed]'. Don't call movement/mining tools while it runs (that cancels it).`
       : res.message,
     state: res,
   };

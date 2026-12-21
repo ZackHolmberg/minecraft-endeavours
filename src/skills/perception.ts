@@ -1,3 +1,4 @@
+import { droppedItemOf } from "./dropped-item.js";
 import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 import type { Block } from "prismarine-block";
@@ -368,7 +369,7 @@ function collectDroppedItems(bot: Bot, radius: number): ObserveSurroundingsState
     if (entity.name !== "item" && entity.name !== "item_stack") continue;
     const dist = me.distanceTo(entity.position);
     if (dist > radius) continue;
-    const item = entity.getDroppedItem?.();
+    const item = droppedItemOf(entity);
     if (!item) continue;
     const existing = groups.get(item.name);
     if (!existing) {

@@ -55,7 +55,9 @@ export async function gatherStep({ bot, ctx }: StepEnv, step: Gather): Promise<S
     const gained = have() - before;
     // Progress beats a soft failure ("drops of this tree couldn't be collected", one unreachable block): go again
     // until the count is met or a call makes none; only a call that gained nothing fails the step.
-    if (gained <= 0) {
+    // A stopped call ends the step even after some gain: the runner's own stop (no-progress watchdog, step timeout) does not abort
+    // the signal, and another `mineBlocks` would clear the stop flag and keep running underneath the recovery step.
+    if (gained <= 0 || (r.state as { cancelled?: boolean } | undefined)?.cancelled === true) {
       const kind = classifyFailure(r.message, r.state, "unreachable");
       // "cancelled" also reports what it gave up on: the runner may have stopped this gather itself (no-progress watchdog)
       const giveUp = kind === "unreachable" || kind === "cancelled";
