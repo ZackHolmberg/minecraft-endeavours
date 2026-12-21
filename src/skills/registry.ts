@@ -27,6 +27,7 @@ import type { Bot } from "mineflayer";
 import { z } from "zod";
 import { achieve, build, cancelJob, find, followPlayer as followPlayerJob, surviveNight } from "../jobs/tools.js";
 import { pixelArt } from "../pixelart/skill.js";
+import { setChatGuardToolNames } from "./chat.js";
 import { runSkill, type RunSkillOptions } from "./harness.js";
 import type { SkillResult } from "./types.js";
 import {
@@ -45,9 +46,11 @@ import {
   fish,
   flee,
   getItems,
+  inspect,
   giveItemsTo,
   giveItemTo,
   goTo,
+  planRoute,
   mineBlock,
   mineBlocks,
   observeSurroundings,
@@ -125,6 +128,7 @@ const goToTargetSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("entity"), entity: z.string() }),
   z.object({ kind: z.literal("block"), block: z.string() }),
+  z.object({ kind: z.literal("surface") }),
 ]);
 
 /** `build({ blueprint: "structure" })` parts; ranges are clamped (and reported) by normalizeDesign, so keep this loose. */
@@ -187,7 +191,7 @@ export const SKILL_SPECS: SkillSpec[] = [
   {
     name: "say",
     description:
-      "Say something in public chat: the ONLY way players hear you (besides whisper). One short casual line, plain text, no markdown. Ack, then report the result; don't narrate steps. Max 256 chars.",
+      "Say something in public chat: the ONLY way players hear you (besides whisper). One short casual line, plain text, no markdown. Ack, then report the result; don't narrate steps. Keep it under ~200 chars; a longer one goes out as up to 3 lines and past that is cut.",
     schema: { message: z.string().min(1) },
     run: withParams("say", say, READ_ONLY),
     surfaces: EXEC_AND_PLAN,
@@ -203,7 +207,7 @@ export const SKILL_SPECS: SkillSpec[] = [
   {
     name: "goTo",
     description:
-      "Walk to a target: { kind: 'coords', coords: {x,y,z} } | { kind: 'entity', entity: '<player or mob>' } | { kind: 'block', block: '<block id>' }. `reach` (default 1) is the stop distance. Wooden doors and fence gates open on the way (iron doors/trapdoors don't). Never digs or places blocks (no bridging, stairs or towering): over a gap, cliff or wall you get a no-path error with state.position. Gives up after ~20s if stuck. To get into a building, goTo its door or ask the player.",
+      "Walk to a target: { kind: 'coords', coords: {x,y,z} } | { kind: 'entity', entity: '<player or mob>' } | { kind: 'block', block: '<block id>' } | { kind: 'surface' }. `reach` (default 1) is the stop distance. Wooden doors and fence gates open on the way (iron doors/trapdoors don't). target { kind: 'surface' } walks out of a cave, tunnel or pit to the nearest open sky. Never places blocks (no bridging, stairs or towering). It may dig through soft natural blocks (dirt, sand, gravel, leaves) when that saves a long detour, and through stone practically only with a pickaxe (by hand it's far too slow); never through logs, planks or anything built. Over a gap, a cliff or rock it can't dig you get a no-path error with state.position. To only tell the player the way, use planRoute. Gives up after ~20s if stuck. To get into a building, goTo its door or ask the player.",
     schema: {
       target: goToTargetSchema,
       reach: z.number().int().min(0).max(16).optional(),
@@ -641,6 +645,33 @@ export const SKILL_SPECS: SkillSpec[] = [
     surfaces: CLAUDE_ONLY,
   },
   {
+    name: "inspect",
+    description:
+      "Look closely and describe, so you can give an opinion; read-only, instant, never interrupts a job. Not for routes: for 'which way / how do we get there / how do we get out' use planRoute. what 'build': measures the player build nearest `near` (default: the player you're talking to, so 'how does my house look?' works as is): size, materials, doors, windows and which side they face, roof shape and gaps, inside floor space, light sources and dark spots where mobs can spawn, detail blocks (stairs, slabs, fences), symmetry, plus plain notes on what's missing. what 'terrain': the lay of the land along 8 straight compass lines from you (or from `near`) out to `range` blocks: climb, tall steps, drops, water, lava, trees, ground, builds, where open sky starts, and whether you're under a roof or underground; with `toward` (a player or coords) the straight line there and 25 degrees either side ('what's between us and the village?'). For 'what's around here / is this a good spot / which side looks nicer'. Your world context can't show shapes or slopes: call this rather than guess.",
+    schema: {
+      what: z.enum(["build", "terrain"]),
+      near: z
+        .union([z.string().min(1), posSchema])
+        .optional()
+        .describe("build: a player name (the build they're at) or coords; terrain: where to look from (default you)"),
+      toward: z.union([z.string().min(1), posSchema]).optional().describe("terrain: player or coords to compare routes toward"),
+      range: z.number().int().min(8).max(96).optional().describe("terrain: blocks out per direction (default 48)"),
+    },
+    run: withParams("inspect", inspect, READ_ONLY),
+    surfaces: CLAUDE_ONLY,
+  },
+  {
+    name: "planRoute",
+    description:
+      "Work out the way goTo would actually walk to a target, without moving; read-only, takes up to ~10s, never interrupts a job. Same targets as goTo, including { kind: 'surface' } (out of a cave, tunnel or pit). Returns whether a route exists, about how long it is, where it ends and the way in legs ('north 9, north-east 6 (up 8), ...'), plus any blocks it digs through or water it swims. For 'which way to X / how do we get there / how do we get out of here?': tell the player the way in one short line, then offer in plain words to lead them there. A route that isn't complete or doesn't exist is a real answer: say so.",
+    schema: {
+      target: goToTargetSchema,
+      reach: z.number().int().min(0).max(16).optional(),
+    },
+    run: withParams("planRoute", planRoute, READ_ONLY),
+    surfaces: CLAUDE_ONLY,
+  },
+  {
     name: "build",
     description:
       "Build a house, nether portal, wheat farm or a big custom building as a background job; returns at once. Picks a site next to the player (never on a build), gets missing materials (survival: gathers/crafts; creative: takes them), places bottom-up with scaffolding and the door last, then verifies the block count. 'house': small hut, width/depth 5-9, height 3-4, wall/roof/floor block ids (default: the planks you hold), windows 0-8, door. 'structure': anything bigger or fancier (mansion, hall, castle-like, 2-3 floors) from params.design parts: body width 7-31 x depth 7-31, floors 1-3 (4 blocks each, stairs inside), roof flat|gable|hip, wings [{side left|right|back, width, depth, floors}], towers {corners all|front|back, size 3-7, extraFloors 0-2, roof pyramid|flat}, entrance {doors 1|2, porch, columns}, windows {spacing 2-6, tall}, materials {wall, trim, floor, roof, window, door, pillar} (full solid blocks; glass for windows). Code places every block; up to 4000 blocks creative / 2000 survival (survival: low roofs, towers at roof height). 'portal': 10 obsidian + flint_and_steel. 'farm': size 3-9, needs hoe + seeds, water within 4 or a water bucket. at: 'here' (default) or {x,y,z}. After it starts, reply briefly and end your turn; you get '[job finished]' or '[job failed]'. Movement/building tools called meanwhile cancel it.",
@@ -737,3 +768,6 @@ for (const spec of SKILL_SPECS) {
 export const SKILL_SPECS_BY_NAME: ReadonlyMap<string, SkillSpec> = new Map(
   SKILL_SPECS.map((s) => [s.name, s]),
 );
+
+// say / whisper refuse lines that name a tool (players never see tool names).
+setChatGuardToolNames(SKILL_SPECS.map((s) => s.name));

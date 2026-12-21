@@ -16,7 +16,7 @@ Haiku task ── achieve | build | followPlayer | surviveNight ──► JobRun
 - **Job statuses:** `running done failed cancelled interrupted`. `cancelled` (player stop, `cancelJob`, replacement, death) and `interrupted` (disconnect, orchestrator restart) queue **no** event; `done`/`failed` do.
 - **Persistence:** `data/orchestrator/memory/<bot>/job.json`. On boot a `running` job becomes `interrupted`; it is never auto-resumed. Scaffold blocks a crashed build left are reclaimed ~5 s after spawn.
 - **Caps:** job 30 min (`JOB_MAX_MS`, one deadline across a build's phases); follow 30 min; per-step timeouts below. A cancel waits <=35 s for the in-flight step.
-- **Auto-cancel:** any Haiku tool call outside the exempt set cancels the running job first and prefixes the result "your running job ... was cancelled". Exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight find cancelJob`.
+- **Auto-cancel:** any Haiku tool call outside the exempt set cancels the running job first and prefixes the result "your running job ... was cancelled". Exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight find inspect planRoute cancelJob`.
 - **Hooking:** `jobs/wire.ts` builds the runner for a connection (deps: world view, executors, explorer, relocator, build/deliver/follow/night deps, persistence, telemetry, ledger callbacks, the cancellation subscription) and registers the job-requester routing probe. It imports the agent; nothing else under `jobs/` may. An unwired dep (e.g. `night`) is only caught live: no wire-level test exists.
 
 ### Job event texts (`describe.ts`)

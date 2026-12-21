@@ -22,4 +22,6 @@ export interface Coords {
 export type GoToTarget =
   | { kind: "coords"; coords: Coords }
   | { kind: "entity"; entity: string }
-  | { kind: "block"; block: string };
+  | { kind: "block"; block: string }
+  /** Out of a cave, tunnel or pit: the nearest spot with open sky overhead. */
+  | { kind: "surface" };

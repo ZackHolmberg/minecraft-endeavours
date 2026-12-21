@@ -24,15 +24,18 @@ import { Vec3 } from "vec3";
 import { recordEvent } from "../observability/telemetry.js";
 import type { Vec } from "../observability/telemetry-types.js";
 import { getBotState } from "../state/index.js";
-import { isSurfacing, surfaceInterrupted } from "./auto-behaviors.js";
+import { isSurfacing, surfaceInterrupted, surfaceNow } from "./auto-behaviors.js";
 import { diggingDepth, ensureMovements, withDiggingMovements, type BotWithPathfinder } from "./pathfinder-config.js";
 import { pickFiller, pillarUpBy } from "./pillar.js";
+import { isAssistDigging } from "./path-assist.js";
 import type { SkillResult } from "./types.js";
 
 type Goal = InstanceType<typeof GoalsNs.Goal>;
 
 const WATCHDOG_TICK_MS = 500;
 const STUCK_WINDOW_MS = 12_000;
+/** Swimming is slower (~2 b/s) and a current shoves the bot off its nodes, so give it longer before calling it stuck. */
+const STUCK_WINDOW_WATER_MS = 20_000;
 const STUCK_MIN_MOVE = 1.5;
 const BASE_TIMEOUT_MS = 20_000;
 // Walking is ~4.3 b/s; budget ~1 s per straight-line block to cover detours.
@@ -80,6 +83,11 @@ const BOXED_MAX_CELLS = 150;
 const BOXED_MAX_RADIUS = 6;
 
 export async function navigate(bot: Bot, goal: Goal, opts: NavigateOptions): Promise<SkillResult> {
+  const r = await navigateWithEscape(bot, goal, opts);
+  return r.ok ? r : airAfterFailure(bot, r);
+}
+
+async function navigateWithEscape(bot: Bot, goal: Goal, opts: NavigateOptions): Promise<SkillResult> {
   const r = await navigateOnce(bot, goal, opts);
   const mode = opts.escape ?? "full";
   if (r.ok || mode === "none" || navFailureOf(r) !== "no_path") return r;
@@ -90,6 +98,24 @@ export async function navigate(bot: Bot, goal: Goal, opts: NavigateOptions): Pro
     console.warn(`[${bot.username}] nav escape threw: ${err instanceof Error ? err.message : String(err)}`);
     return r;
   }
+}
+
+/** A failed move that leaves the head underwater: go up for air before reporting (not after a stop request). */
+async function airAfterFailure(bot: Bot, r: SkillResult): Promise<SkillResult> {
+  const state = getBotState(bot.username);
+  if (!state || (r.state as { cancelled?: boolean } | undefined)?.cancelled || state.cancellation.isRequested()) return r;
+  try {
+    if (!(await surfaceNow(bot, state, "move failed"))) return r;
+  } catch (err) {
+    console.warn(`[${bot.username}] surfacing after a failed move threw: ${err instanceof Error ? err.message : String(err)}`);
+    return r;
+  }
+  const p = bot.entity.position;
+  return {
+    ...r,
+    message: `${r.message} (you were underwater, so you swam up for air first: now at ${Math.floor(p.x)} ${Math.floor(p.y)} ${Math.floor(p.z)})`,
+    state: { ...(r.state ?? {}), ...posState(bot), surfaced: true },
+  };
 }
 
 /**
@@ -245,18 +271,28 @@ async function navigateInner(
   let anchor = bot.entity.position.clone();
   let anchorAt = started;
 
+  // A* still working out the route keeps the bot standing (or treading water) where it is: that is not being stuck.
+  // Seen live: a 173-block way out of a flooded cave took ~7 s to plan, and the stuck check fired at 14.5 s before
+  // the bot had moved. Thinking lasts until the first complete plan, and again after each re-plan.
+  let thinking = true;
+  const onPathUpdate = (r: { status: string }): void => { thinking = r.status === "partial"; };
+  const onPathReset = (): void => { thinking = true; };
+  bot.on("path_update" as never, onPathUpdate as never);
+  bot.on("path_reset" as never, onPathReset as never);
+
   const watchdog = setInterval(() => {
     const now = Date.now();
     const pos = bot.entity.position;
+    const window = (bot.entity as { isInWater?: boolean }).isInWater === true ? STUCK_WINDOW_WATER_MS : STUCK_WINDOW_MS;
     if (cancellation?.isRequested()) {
       abort = "cancelled";
     } else if (now - started > timeoutMs) {
       abort = `timed out after ${Math.round((now - started) / 1000)}s`;
-    } else if (pos.distanceTo(anchor) >= STUCK_MIN_MOVE) {
+    } else if (pos.distanceTo(anchor) >= STUCK_MIN_MOVE || thinking || isBusyInPlace(pBot)) {
       anchor = pos.clone();
       anchorAt = now;
-    } else if (now - anchorAt > STUCK_WINDOW_MS && !isBusyInPlace(pBot)) {
-      abort = `stuck (moved < ${STUCK_MIN_MOVE} blocks in ${STUCK_WINDOW_MS / 1000}s)`;
+    } else if (now - anchorAt > window) {
+      abort = `stuck (moved < ${STUCK_MIN_MOVE} blocks in ${window / 1000}s)`;
     }
     // setGoal(null) makes goto reject immediately (GoalChanged) and clears
     // control states — pathfinder.stop() would wait for the next node.
@@ -293,6 +329,8 @@ async function navigateInner(
     }
   } finally {
     clearInterval(watchdog);
+    bot.off("path_update" as never, onPathUpdate as never);
+    bot.off("path_reset" as never, onPathReset as never);
     pfTimeouts.thinkTimeout = prevThink;
   }
 
@@ -317,9 +355,9 @@ async function navigateInner(
   return { ok: true, message: `arrived near ${opts.label}`, state: posState(bot) };
 }
 
-/** Digging / placing for the path legitimately keeps the bot still. */
+/** Digging / placing for the path legitimately keeps the bot still (a dig while swimming is slow: ~25x by hand). */
 function isBusyInPlace(bot: BotWithPathfinder): boolean {
-  return bot.pathfinder.isMining() || bot.pathfinder.isBuilding();
+  return bot.pathfinder.isMining() || bot.pathfinder.isBuilding() || isAssistDigging(bot);
 }
 
 function fail(bot: Bot, opts: NavigateOptions, what: string, failure: NavFailure): SkillResult {

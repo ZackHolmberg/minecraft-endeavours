@@ -32,6 +32,7 @@ import { rememberSeenContainers } from "../skills/containers.js";
 import { isFlying, stopFlyingNow } from "../skills/flight.js";
 import { currentGameMode, type GameMode } from "../skills/game-mode.js";
 import type { BotState } from "../state/index.js";
+import { watchTeleports } from "./teleport.js";
 
 /**
  * Skills whose tick loop checks the cancellation flag. A "stop" message from
@@ -214,6 +215,7 @@ export function attachBotEventHooks(
     idleLookTick(bot, state);
   }, REFLEX_TICK_MS);
   trackSurvivalState(bot);
+  watchTeleports(bot, state, tag);
   bot.on("health", () => maybeAutoEat(bot, state));
   bot.on("playerCollect", (collector) => {
     if (collector !== bot.entity) return;

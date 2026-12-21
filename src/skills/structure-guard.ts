@@ -68,6 +68,7 @@ const CHEAP_BREAK_PATTERNS: readonly RegExp[] = [
   /_leaves$/,
   /^(vine|cave_vines(_plant)?|weeping_vines(_plant)?|twisting_vines(_plant)?)$/,
   /^(short_grass|tall_grass|grass|fern|large_fern|dead_bush|seagrass|tall_seagrass)$/,
+  /^(moss_carpet|pale_moss_carpet)$/, // only broken to step under a 2-high roof (path-assist.ts carpetStepTarget)
 ];
 
 export function isCheapBreak(name: string): boolean {

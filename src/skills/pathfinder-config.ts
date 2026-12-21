@@ -36,6 +36,8 @@ import type { Bot } from "mineflayer";
 import pathfinderPkg, { type Pathfinder } from "mineflayer-pathfinder";
 import type { Block } from "prismarine-block";
 import { installDoorAssist, patchMovementsForDoors } from "./doors.js";
+import { installPathAssist } from "./path-assist.js";
+import { isWet } from "./surfacing.js";
 import { builtStructureReason, isCheapBreak, isFallingBlockName, isNaturalTerrain } from "./structure-guard.js";
 import { isCreative } from "./game-mode.js";
 
@@ -48,6 +50,42 @@ export const SCOPED_DIG_COST = 1;
 /** Extra cost per swim step (see buildMovements). */
 export const LIQUID_COST = 8;
 const SURVIVAL_MAX_DROP = 3;
+/**
+ * Water the body is in although the block isn't `water`: kelp and seagrass grow in water and a bubble column is
+ * water. pathfinder's liquid set is only water + lava, so it saw a kelp bed as dry air it could walk through.
+ */
+export const WATERY_BLOCKS = ["kelp", "kelp_plant", "seagrass", "tall_seagrass", "bubble_column"] as const;
+/**
+ * Extra cost per body cell of moving water, on top of LIQUID_COST. The planner can't see currents, but the physics
+ * pushes the bot along them nearly as hard as it swims, so a route through a stream drifts off its nodes and gets
+ * reset as stuck. Flowing water (level 1-7) is avoided when there's another way; falling water (level 8+, a
+ * waterfall) and bubble columns, which shove the bot up or down, practically always.
+ */
+export const FLOWING_WATER_COST = 6;
+export const FALLING_WATER_COST = 30;
+/**
+ * A water cell with water right above it is under the surface: a body there is fully submerged (no air, slow). It
+ * costs extra so surface swims win, but a short dive is still planned when it's the way: pathfinder's executor
+ * holds jump in water and could never reach a node below the surface (seen live: it bobbed at y≈59 under a node at
+ * y=56 for five minutes), so `path-assist.ts` releases jump to sink to it. The drowning reflex covers long dives.
+ */
+export const SUBMERGED_COST = 4;
+
+/**
+ * Step cost for a cell the body passes through (pathfinder `exclusionAreasStep`), given the block right above it.
+ * Pure; exported for tests.
+ */
+export function waterStepCost(
+  block: { name: string; getProperties?: () => Record<string, unknown> },
+  above: { name: string } | null = null,
+): number {
+  if (isWet(block as never) && above && isWet(above as never)) return SUBMERGED_COST + waterStepCost(block);
+  if (block.name === "bubble_column") return FALLING_WATER_COST;
+  if (block.name !== "water") return 0;
+  const level = Number(block.getProperties?.().level ?? 0);
+  if (level >= 8) return FALLING_WATER_COST;
+  return level > 0 ? FLOWING_WATER_COST : 0;
+}
 /** No fall damage in creative; players hop off ledges freely. */
 const CREATIVE_MAX_DROP = 8;
 
@@ -114,6 +152,7 @@ export function ensureMovements(bot: BotWithPathfinder): void {
   st.base.maxDropDown = drop;
   if (st.digging) st.digging.maxDropDown = drop;
   installDoorAssist(bot);
+  installPathAssist(bot);
 }
 
 /** True if this bot's Movements has been installed (for checks/tests). */
@@ -194,6 +233,39 @@ export function naturalOnlyCantBreak(registry: { blocksArray: Array<{ id: number
   return out;
 }
 
+const SIDES: ReadonlyArray<[number, number, number]> = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]];
+
+/**
+ * Extra cost for breaking a block that has water beside it: the bot will be in the water while it digs, which is
+ * 5x slower without Aqua Affinity (25x off the ground), while pathfinder prices every dig as dry and standing. Seen
+ * live: a route out of a flooded cave tunnelled through stone at the waterline by hand, ~37 s a block. Priced at the
+ * 5x rate, that stone costs ~360 (impossible: moves over 100 are dropped), dirt by hand ~36, stone with a pickaxe
+ * ~20. Called for every cell a move touches (pathfinder `exclusionStep`), so it returns at once for open cells.
+ */
+function wetDigCost(bot: BotWithPathfinder, m: MovementsT, b: Block): number {
+  if (b.boundingBox !== "block" || !b.position) return 0;
+  const p = b.position;
+  if (!SIDES.some(([dx, dy, dz]) => isWet(bot.blockAt(p.offset(dx, dy, dz), false) as never))) return 0;
+  const tool = bot.pathfinder.bestHarvestTool(b);
+  const type = tool ? tool.type : null;
+  const effects = bot.entity?.effects ?? {};
+  const dry = b.digTime(type, false, false, false, [], effects as never);
+  const wet = b.digTime(type, false, true, false, [], effects as never);
+  return ((3 * Math.max(0, wet - dry)) / 1000) * m.digCost;
+}
+
+/**
+ * Extra cost for a carpet-height block (which pathfinder walks through as if empty) under a solid block two up.
+ * Stepping onto it there is a move prismarine-physics can't make (see `carpetStepTarget` in path-assist.ts), so
+ * the bot breaks it first: a little extra when it may (moss carpet, natural), impassable when it may not (a wool
+ * carpet may be part of a build). Pure; exported for tests.
+ */
+export function lowCarpetCost(ceilingTwoUp: boolean, breakable: boolean): number {
+  if (!ceilingTwoUp) return 0;
+  return breakable ? LOW_CARPET_BREAK_COST : 101;
+}
+const LOW_CARPET_BREAK_COST = 2;
+
 function buildMovements(bot: BotWithPathfinder, digging = false): MovementsT {
   const m = new Movements(bot);
   // See the file header: natural terrain only (allowlist), structure-guarded, priced
@@ -241,5 +313,21 @@ function buildMovements(bot: BotWithPathfinder, digging = false): MovementsT {
   // ...but the lib's gravity list is only sand + gravel; add the other blocks that fall.
   const gravity = (m as unknown as { gravityBlocks: Set<number> }).gravityBlocks;
   for (const b of bot.registry.blocksArray) if (isFallingBlockName(b.name)) gravity.add(b.id);
+  // Water plants and bubble columns are water to the body (see WATERY_BLOCKS), and moving water costs extra.
+  const liquids = (m as unknown as { liquids: Set<number> }).liquids;
+  for (const name of WATERY_BLOCKS) {
+    const id = bot.registry.blocksByName[name]?.id;
+    if (id !== undefined) liquids.add(id);
+  }
+  const steps = m.exclusionAreasStep as unknown as Array<(b: Block) => number>;
+  steps.push((b) => waterStepCost(b as never, b.position ? bot.blockAt(b.position.offset(0, 1, 0), false) : null));
+  steps.push((b) => wetDigCost(bot, m, b));
+  const carpets = (m as unknown as { carpets: Set<number> }).carpets;
+  const cantBreak = (m as unknown as { blocksCantBreak: Set<number> }).blocksCantBreak;
+  steps.push((b) => {
+    if (!carpets.has(b.type) || !b.position) return 0;
+    const above2 = bot.blockAt(b.position.offset(0, 2, 0), false);
+    return lowCarpetCost(above2?.boundingBox === "block", !cantBreak.has(b.type));
+  });
   return m;
 }

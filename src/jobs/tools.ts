@@ -39,6 +39,8 @@ export const JOB_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   "pixelArt",
   "surviveNight",
   "find",
+  "inspect",
+  "planRoute",
   "cancelJob",
 ]);
 

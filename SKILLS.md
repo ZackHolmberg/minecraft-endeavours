@@ -1,6 +1,6 @@
 # Skills
 
-Reference for the v2 skill layer (41 registered tools, of which 29 are exposed to the Haiku bot — see [Hidden from the model](#hidden-from-the-model); `src/skills/registry.ts` is the source of truth for schemas and the descriptions Haiku sees). Every skill is a plain async function:
+Reference for the v2 skill layer (45 registered tools, of which 33 are exposed to the Haiku bot — see [Hidden from the model](#hidden-from-the-model); `src/skills/registry.ts` is the source of truth for schemas and the descriptions Haiku sees). Every skill is a plain async function:
 
 ```ts
 (bot: Bot, params: P) => Promise<SkillResult>
@@ -26,8 +26,8 @@ All 41 registered tools are shipped. Pending (low value, see [ROADMAP.md](ROADMA
 | Group | Tools | Notes |
 |---|---|---|
 | **Jobs (v2)** | `achieve`, `build`, `pixelArt`, `surviveNight`, `find`, `cancelJob`, `followPlayer` | Start/stop background jobs and return at once. See [Job tools](#job-tools-v2). |
-| Perception / chat | `observeSurroundings`, `checkInventory`, `say`, `whisper` | |
-| Movement | `goTo`, `stop`, `pillarUp` | `goTo`: natural-terrain-only pathing, no placing. |
+| Perception / chat | `inspect`, `observeSurroundings`, `checkInventory`, `say`, `whisper` | `inspect`: measured look at a build or the terrain, for opinions. |
+| Movement | `goTo`, `planRoute`, `stop`, `pillarUp` | `goTo`: natural-terrain-only digging, no placing; `surface` target. `planRoute`: the same path, described without moving. |
 | World | `mineBlock`, `mineBlocks`, `placeBlock`, `placeBlocks` | v2: counts what lands in the inventory. |
 | Inventory | `pickUpNearby`, `equipItem`, `equipLoadout`, `dropItem`, `giveItemTo`, `giveItemsTo`, `getItems` | `getItems` creative only; operator-item denylist. |
 | Interaction / crafting / combat | `activateBlock`, `useOnEntity`, `useItem`, `craft`, `craftMany`, `smelt`, `attack`, `flee` | Crafting clicks are paced (120 ms). |
@@ -126,12 +126,17 @@ Polymorphic target via a discriminated union:
 type GoToTarget =
   | { kind: "coords"; coords: { x, y, z } }
   | { kind: "entity"; entity: string }   // player username, or mob name
-  | { kind: "block"; block: string };    // block ID, finds nearest within 64
+  | { kind: "block"; block: string }     // block ID, finds nearest within 64
+  | { kind: "surface" };                 // out of a cave, tunnel or pit: the nearest spot with open sky
 ```
 
 Pre-checks reachability with `pathfinder.getPathTo()` and fails fast on `noPath`.
 
-All movement (every skill, not just `goTo`) goes through `navigate()` in `src/skills/navigation.ts`. It verifies real arrival (`goal.isEnd`), detects being stuck (<1.5 blocks moved in 12s), applies a hard timeout (20s + 1s/block, capped at 5min), and honors the stop flag. Failures include `state.position` and a re-plan hint ("look for its door…").
+Movement rules (`src/skills/pathfinder-config.ts`): never places blocks (no bridging, towering, scaffolding). Digging is on but priced: only natural terrain, never logs, planks or anything built, never under a falling block, each block costing `(1 + 3 x dig seconds) x 4` against ~1 per block walked. So soft blocks (dirt, sand, gravel, leaves) get dug when that saves a long detour, while stone by hand (7.5 s, cost ~94) is in practice a wall, and with a pickaxe is diggable. Swimming costs 8 per block, more in flowing (+6) or falling water (+30) and under the surface (+4); kelp and seagrass count as water; a block with water beside it is priced at the slow in-water dig rate. Drops are capped at 3 (8 in creative). `path-assist.ts` makes steps the executor can't on its own: diving to a node below the surface, rounding a blocked corner while swimming, digging while swimming, and breaking a moss carpet to step under a 2-high roof.
+
+`surface` uses `GoalOpenSky` (`src/skills/route.ts`): it ends on any cell with no solid block overhead within 64 (judged from blocks; mineflayer's sky light is unreliable live), and its heuristic is the height still to climb toward the rock top over the start, so the search leans upward but still finds a cave mouth at the same level. It gets the full 10 s think budget. goTo plans the whole route first, then walks it in legs of ~20 steps, re-planning from where it stands (up to 3 times) when a leg fails or the plan ran out of think time partway (a plan of 10+ steps is still walked). Walking one long goal fails: pathfinder restarts a search that takes over ~3.5 s, so it never finishes. Already under open sky → `already under open sky`.
+
+All movement (every skill, not just `goTo`) goes through `navigate()` in `src/skills/navigation.ts`. It verifies real arrival (`goal.isEnd`), detects being stuck (<1.5 blocks moved in 12s; 20s while swimming; time spent planning or digging doesn't count), applies a hard timeout (20s + 1s/block, capped at 5min), and honors the stop flag. Failures include `state.position` and a re-plan hint ("look for its door…"). A failed move with the head underwater swims up for air first and says so (`surfaced: true`).
 
 **Pathfinder policy** (`pathfinder-config.ts`, shared by every skill; full rationale in ARCHITECTURE.md *Movement policy*): digging is on only for an **allowlist of natural terrain** (never logs, planks, cobblestone, glass, doors, containers, crops, beds; player-built structures are guarded) at `digCost` 4, so walking and doors win; it **never places** blocks (no bridging, stairs or towers: building/climbing is explicit via `placeBlocks`/`pillarUp`); `liquidCost` 8, `maxDropDown` 3 (creative 8). `navigate()` gives each path decision a 10 s think timeout and a swim/suffocation reflex can interrupt and resume it (<=3 times). **Doors:** `doors.ts` repairs door path nodes, opens wooden/copper doors and gates ahead (polling for the state flip) and closes them behind; iron doors/trapdoors are walls.
 
@@ -611,9 +616,41 @@ Composite: `goTo(player)` via pathfinder `GoalNear(reach=2)`, then `lookAt` the 
 | Success | `gave <K> <item> to <player>` |
 | Failures | `player name required` · `item is required` · `player "<name>" is not visible to the bot` · `unknown item "<name>"` · `no <item> in inventory to give to <player>` · `couldn't reach <player> to hand off <item>: <msg>` · `reached <player> but: <dropItem failure message>` |
 
+### `planRoute` — the way `goTo` would walk, without moving
+
+```ts
+planRoute(bot, { target: GoToTarget, reach?: number }): Promise<SkillResult>
+```
+
+Read-only and job-exempt. Same target resolution, goal and movement rules as `goTo` (code in `src/skills/movement.ts` and `src/skills/route.ts`; tests in `route.test.ts`; live check `src/skills/__checks__/route.check.ts [player] [--plan-only]`, run with the bot stopped, then teleport it). The search runs in pathfinder's ~40 ms slices with the event loop free between them, up to 10 s. The path is summarised as legs sampled every 4 steps (so a staircase or zigzag reads as one direction), at most 6, plus the blocks it digs and steps in water. This is the tool for "which way to X / how do we get out of here": unlike `inspect`'s straight lines it sees around corners. Live (2026-12-20), from a cave 26 blocks under the rock, where inspect saw no open sky: a 44-block route in 0.9 s, and `goTo` surface walked it in 18 s.
+
+| | |
+|---|---|
+| Success | `route to open sky: about 44 blocks, ends at -4778 100 516 (+23 high); digs through 1 (dirt). Way: north 10, north-east 26 (up 17), north 12 (up 3), north-west 4 (up 2).` · `already at <label>.` · `already under open sky: nothing overhead here` |
+| Partial | `no complete route to <label> found in 10s; the best gets to x y z, N blocks short ... Way so far: ...` (ok: true) |
+| Failures | `no route to <label>: nothing walkable gets there (the pathfinder never places blocks, and digs only soft natural blocks, or rock with a good enough tool).` · target errors as `goTo` |
+
+### `inspect` — measured look at a build or the terrain (for opinions)
+
+```ts
+inspect(bot, { what: "build" | "terrain", near?: string | { x, y, z }, toward?: string | { x, y, z }, range?: number /* 8..96, default 48 */ }): Promise<SkillResult>
+```
+
+Read-only and job-exempt: it never interrupts a running job. Code: `src/skills/look.ts` (pure over a block lookup; tests in `look.test.ts`; live check `src/skills/__checks__/look.check.ts <player>`, run with the bot stopped). The world context only lists a few noteworthy block types, so the system prompt ("# Looking and opinions") tells Haiku to call this before giving an opinion on a build or on the land around, and to state only facts it reports. Route questions ("which way", "how do we get out") go to `planRoute` instead: these rays are straight lines and miss a bending cave.
+
+- **`build`:** finds the player-built block nearest `near` (default: the current conversation partner's position, else the bot), searching a 12-block cube; a stray block (a lone torch) gives way to the next real build. It flood-fills the connected build (26-neighbourhood; crafted blocks, cobblestone, stripped logs, lights, signs, farmland, log-cabin logs that fail the tree check, and natural blocks set into a wall), up to 40 blocks out and 6000 blocks. It reports size, block count, top materials, doors and windows with the side they face, lights, detail blocks (stairs, slabs, fences, trapdoors, walls), contents (beds, chests, stations, decor), the roof (coverage of the inside columns, flat or sloped, stair top), inside floor tiles, ceiling height, enclosure, dark tiles (block light 0 on a floor mobs can spawn on), mirror symmetry and plain notes ("no door", "roof has gaps: 16% ...", "N dark floor tiles ..."). A build bigger than the scan is marked "only part measured".
+- **`terrain`:** walks 8 compass rays (or, with `toward`, the straight line plus 25 degrees left and right) from the bot or `near`. Per ray it reports climb and descent, steps of 2+ blocks, drops of 4+, water and lava with first distance, trees, ground types, the first build, where open sky starts, where the loaded world ends, and a rough effort score; the lowest effort per block is named "easiest ground" (a straight-line look, not a route). Each step stands on the floor nearest the previous step's height, so a walk stays on a cave floor or under a canopy (a tree trunk is walked around), and rock or a cliff face taller than 12 ends the ray ("then solid rock or a cliff ... at Nm") instead of climbing through it. When a solid block (not leaves) sits within 64 above the start the report opens with "NO OPEN SKY ABOVE (a cave, tunnel or roof, N solid blocks overhead)", the nearest ray that reaches open sky or "no open sky along these straight lines", and a pointer to `planRoute` for the actual way out. Sky is judged from blocks only: the sky light mineflayer reports was wrong live (0 at the feet, 15 at the head of a bot in the open).
+
+| | |
+|---|---|
+| Success | `build 12 blocks south-west of you, from x y z to x y z: 7 wide (east-west) x 6 deep (north-south) x 6 tall, 95 blocks. materials: ... doors 1; windows ...; roof: ...; inside: 10 floor tiles, ceiling 4 high, 60% enclosed, 5 dark (light 0). ... notes: ...` · `terrain around x y z. north, 48m: rises 8, 2 steps 2+ high, 5 trees, grass_block/dirt, a build at 6m \| ... Easiest ground: north-west (straight-line look, not a route).` |
+| Failures | `no build found: no player-built blocks within 12 blocks.` · `can't see a player called "<name>" nearby; give coordinates instead` |
+
+Caveats: light comes from the chunk data the bot holds (`light` on each block); biome names are often missing from the live world and are then left out. Rays that start in a tunnel or a house measure from that floor.
+
 ## Job tools (v2)
 
-These start/stop background jobs ([JOBS.md](JOBS.md)) and **return at once**; the tool result ends with "reply briefly and end your turn — you'll get a [job finished]/[job failed] message". Calling any movement/mining/crafting tool while a job runs cancels it (exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build pixelArt surviveNight find cancelJob`). `state` is the `AchieveResult` `{ ok, jobId, message, rawNeeds?, unresolved? }`.
+These start/stop background jobs ([JOBS.md](JOBS.md)) and **return at once**; the tool result ends with "reply briefly and end your turn — you'll get a [job finished]/[job failed] message". Calling any movement/mining/crafting tool while a job runs cancels it (exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build pixelArt surviveNight find inspect planRoute cancelJob`). `state` is the `AchieveResult` `{ ok, jobId, message, rawNeeds?, unresolved? }`.
 
 ### `achieve` — get items via a planned background job
 

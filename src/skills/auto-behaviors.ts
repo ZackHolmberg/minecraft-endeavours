@@ -440,6 +440,23 @@ export function survivalTick(bot: Bot, state: BotState): void {
   if (reason && Date.now() >= st.nextAllowedAt) startRoutine(bot, state, st, reason, "surface");
 }
 
+/**
+ * A move just failed with the head underwater: swim (or dig) up to air now rather than wait for oxygen to drop to
+ * {@link SURFACE_AT}. Seen live: a goTo gave up stuck in a flooded cave and the bot hung there underwater until the
+ * reflex fired at oxygen 8. Resolves once the routine ends; true when the head is out of the water by then.
+ */
+export async function surfaceNow(bot: Bot, state: BotState, why: string): Promise<boolean> {
+  if (!bot.entity || bot.health <= 0 || isCreative(bot) || !headInWater(bot)) return false;
+  const st = surfaceState(bot);
+  if (!st.active) {
+    if (Date.now() < st.nextAllowedAt) return false;
+    startRoutine(bot, state, st, `${why}; head underwater (oxygen ${oxygenOf(bot)}/20), going up for air`, "surface");
+  }
+  const deadline = Date.now() + SURFACE_MAX_MS + 2_000;
+  while (st.active && Date.now() < deadline) await sleepMs(100);
+  return !headInWater(bot);
+}
+
 /** Record a failed attempt and delay the next one. */
 function backOff(st: SurfaceState): void {
   st.failStreak += 1;

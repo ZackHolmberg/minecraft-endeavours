@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bot } from "mineflayer";
-import { isNearDuplicate, say, setNearDuplicateGuard } from "./chat.js";
+import { isNearDuplicate, say, setChatGuardToolNames, setNearDuplicateGuard, splitChatLine, toolNameIn, whisper } from "./chat.js";
 
 describe("isNearDuplicate (completion-message dedupe)", () => {
   it("catches the live double: 'Done, the CH logo is up…' then 'The CH logo is finished…'", () => {
@@ -63,5 +63,79 @@ describe("say near-duplicate guard scope (completion lines are never dropped)", 
     const r = await say(bot, { message: "the five by five oak house is finished with a door and two windows" });
     expect((r.state as { duplicate?: boolean } | undefined)?.duplicate).toBe(true);
     expect(sent).toEqual([DONE]);
+  });
+});
+
+describe("splitChatLine (long replies go out as whole-word lines)", () => {
+  // The live 263-char reply the server cut at "...or if you can buil".
+  const LIVE = "it's a pit, every side rises 10+ blocks. easiest way is north-east but the walls are too steep to walk, and I'm empty-handed with no pickaxe or blocks to build up with. toss me some cobblestone and a pickaxe and I can dig us a stair out. or if you can build us a way up, I'll follow.";
+
+  it("leaves a short line alone", () => {
+    expect(splitChatLine("on it")).toEqual({ parts: ["on it"], truncated: false });
+    expect(splitChatLine("x".repeat(256)).parts).toHaveLength(1);
+  });
+
+  it("breaks after a sentence, never mid-word", () => {
+    const { parts, truncated } = splitChatLine(LIVE);
+    expect(truncated).toBe(false);
+    expect(parts).toEqual([
+      "it's a pit, every side rises 10+ blocks. easiest way is north-east but the walls are too steep to walk, and I'm empty-handed with no pickaxe or blocks to build up with. toss me some cobblestone and a pickaxe and I can dig us a stair out.",
+      "or if you can build us a way up, I'll follow.",
+    ]);
+    expect(parts.join(" ")).toBe(LIVE);
+  });
+
+  it("falls back to a comma, then a space", () => {
+    const comma = splitChatLine("aaaa bbbb, cccc dddd eeee", 20);
+    expect(comma.parts).toEqual(["aaaa bbbb,", "cccc dddd eeee"]);
+    const space = splitChatLine("aaaa bbbb cccc dddd eeee", 20);
+    expect(space.parts).toEqual(["aaaa bbbb cccc dddd", "eeee"]);
+    for (const p of [...comma.parts, ...space.parts]) expect(p.length).toBeLessThanOrEqual(20);
+  });
+
+  it("cuts a word longer than a line, and marks a message past the line cap", () => {
+    expect(splitChatLine("y".repeat(25), 10).parts).toEqual(["y".repeat(10), "y".repeat(10), "y".repeat(5)]);
+    const long = splitChatLine(Array.from({ length: 40 }, (_, i) => `word${i}`).join(" "), 30, 2);
+    expect(long.truncated).toBe(true);
+    expect(long.parts).toHaveLength(2);
+    expect(long.parts[1]!.endsWith("…")).toBe(true);
+    for (const p of long.parts) expect(p.length).toBeLessThanOrEqual(30);
+  });
+
+  it("say sends every line and tells the model it split", async () => {
+    const sent: string[] = [];
+    const bot = { username: "SplitA", chat: (m: string) => sent.push(m) } as unknown as Bot;
+    setNearDuplicateGuard("SplitA", "off");
+    const r = await say(bot, { message: LIVE });
+    expect(sent).toHaveLength(2);
+    expect(sent.every((l) => l.length <= 256)).toBe(true);
+    expect(r.message).toContain("(sent as 2 lines)");
+  });
+});
+
+describe("tool names never reach chat", () => {
+  setChatGuardToolNames(["goTo", "planRoute", "followPlayer", "inspect", "build", "find", "stop"]);
+
+  it("catches the live line and other tool names", () => {
+    expect(toolNameIn("Route out is about 69 blocks. Want me to lead you out with goTo?")).toBe("goTo");
+    expect(toolNameIn("I can planroute it for you")).toBe("planRoute");
+    expect(toolNameIn("calling inspect({what:'build'}) now")).toBe("inspect");
+    expect(toolNameIn("use `find` for that")).toBe("find");
+  });
+
+  it("leaves ordinary words alone", () => {
+    for (const line of ["want me to lead the way?", "I'll build it next to the tree", "let me find you", "stop right there", "let me inspect your house", "go to the village xD", "I would say (quietly) go north"]) {
+      expect(toolNameIn(line)).toBeNull();
+    }
+  });
+
+  it("say and whisper refuse the line and send nothing", async () => {
+    const sent: string[] = [];
+    const bot = { username: "GuardA", players: { sep25: {} }, chat: (m: string) => sent.push(m), whisper: (_p: string, m: string) => sent.push(m) } as unknown as Bot;
+    const r = await say(bot, { message: "want me to lead you out with goTo?" });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('"goTo"');
+    expect((await whisper(bot, { player: "sep25", message: "I'll followPlayer you" })).ok).toBe(false);
+    expect(sent).toEqual([]);
   });
 });

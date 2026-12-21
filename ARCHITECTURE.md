@@ -65,7 +65,7 @@ Long goals don't fit a tool call (10-min watchdog, one Haiku turn per step). So 
 - **Recovery ladder** (`recovery.ts`, pure), chosen by `FailureKind`: unreachable gather (>=3 dead positions) -> relocate to dry land (<=2/job), else re-plan at once avoiding the unreachable block types; transient (`unreachable timeout internal hostile station_unavailable`) -> retry once; `no_source` -> widen the scan 64/96/160, then explore (surface spiral / underground stair + rake, <=2); `missing_*`/station -> re-plan from live inventory (<=5/job); otherwise fail with the failure and the remaining plan.
 - **Loop guards:** `GoalFailureLedger` (same goal failing twice in 30 min makes `achieve` refuse until a player speaks again), `BuildFailureLedger` (same blueprint failing twice near the same place; also remembers partial structures so a retry resumes), the 3-per-10-min event cap, a 30-min job cap, `MAX_REPLANS`.
 - **Reservations** (`state/reservations.ts`, `jobs/reserve.ts`): items the plan needs (step outputs, recipe ingredients, smelt input/fuel, goals) are reserved for the job so escape-pillaring and other filler use never spend them.
-- **Stop & cancel:** the stop skill, chat pre-empt, death and the watchdog flip the per-bot cancellation flag; the runner subscribes and ends the job `cancelled`. `cancelJob` and any **non-exempt Haiku tool call** while a job runs also cancel it (`withJobAutoCancel` in `skill-tools.ts`); exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight cancelJob`. So chat during a job is a fresh Haiku task that answers and leaves the job running.
+- **Stop & cancel:** the stop skill, chat pre-empt, death and the watchdog flip the per-bot cancellation flag; the runner subscribes and ends the job `cancelled`. `cancelJob` and any **non-exempt Haiku tool call** while a job runs also cancel it (`withJobAutoCancel` in `skill-tools.ts`); exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight find inspect planRoute cancelJob`. So chat during a job is a fresh Haiku task that answers and leaves the job running.
 - **Boot:** a leftover `running` job becomes `interrupted` (not auto-resumed); orphan scaffold blocks from a crashed build are reclaimed ~5 s after spawn.
 - **Eval-visible:** `job_start`, `step`, `recovery`, `job_end` telemetry; the benchmark treats a running job as busy.
 
@@ -77,13 +77,15 @@ mineflayer-pathfinder 2.4.5 (npm pin; master pin is open in ROADMAP). v1 *though
 
 - **Digging:** `canDig` on, but `blocksCantBreak` is the complement of an **allowlist of natural terrain** (`isNaturalTerrain` + foliage): never logs, planks, cobblestone, glass, doors, containers, stations, crops, beds. `digCost` 4 so walking and doors stay preferred. A player-built-structure guard (`builtStructureReason`: crafted blocks with crafted neighbours, doors/gates/glass) protects natural blocks set into walls. Explicit `bot.dig` in `mineBlock` is separate. `withDiggingMovements` is the cheap-dig scope for tunnelling toward a buried natural target.
 - **Never places:** A* has no scaffolding (`scafoldingBlocks=[]`, no 1x1 towers, `dontMineUnderFallingBlock`, gravity blocks listed). Building/climbing is explicit (`placeBlocks`, `pillarUp`, the builder).
-- **Liquids / drops:** `liquidCost` 8 (swimming costs more than digging), `maxDropDown` 3 (creative 8), `allowFreeMotion` off.
+- **Liquids / drops:** `liquidCost` 8 (swimming costs more than digging), `maxDropDown` 3 (creative 8), `allowFreeMotion` off. Kelp, seagrass and bubble columns count as water. Extra per body cell (`waterStepCost`): flowing water +6, falling water or a bubble column +30, under the surface +4 (a dive is allowed, just dearer). Breaking a block with water beside it is priced at the in-water dig rate (`wetDigCost`: stone by hand becomes impossible). A carpet under a solid block two up costs +2 if natural (broken first), else is impassable (`lowCarpetCost`).
+- **Path assist** (`path-assist.ts`): steps the planner allows but the executor can't make. In water: releases jump to sink to a node below the feet (the executor always holds it), holds the height under a low ceiling, swims via the centre of the open side cell on a diagonal past a blocked corner, and digs the next node's blocks while swimming (the executor digs only on the ground). On land: breaks a natural carpet before stepping onto it under a 2-high roof (prismarine-physics' step-up collides with the roof there).
 - **Doors** (`doors.ts`): pathfinder's own door support is broken, so door nodes are normalised (path post-processing lifts them to block-top; `normalizeDoorNodes`), wooden/copper doors and gates are walk-through on cardinal moves, the one ahead (next 3 nodes, <=2 blocks) is opened with polling for the state flip, and closed behind (>=2 blocks past, nobody near). Iron doors/trapdoors are walls.
 - **Tree detection** (`structure-guard.ts` `isTreeLog`): a log is a tree if its connected cluster (<=200) has leaves within 2 blocks, no stripped log and no straight horizontal run of 3+. Log huts are safe.
 - **Felling** (`tree-felling.ts`): candidate only if no log directly below and <=4 above the floor under it; ranked by distance + height penalty, sticky to the current tree; jungle giants yield their bottom logs, never the canopy. Perched drops: sweep r=8, then `freeStuckDrops`; an unreachable tree is abandoned and the batch moves on (<=6).
 - **Surfacing reflex** (`auto-behaviors.ts` `survivalTick`, `surfacing.ts`): own-entity oxygen <= 8, or falling with no air close -> drop the goal, swim a BFS route to air, or dig <=3 natural blocks through a roof (never sand/gravel); head inside a solid cube -> dig out. `navigate` re-issues its goal afterwards (<=3). `fallsOnBot` refuses digging under falling blocks.
 - **Pace:** window clicks are spaced 120 ms (`paced-clicks.ts`): mineflayer's back-to-back clicks make 1.21 servers roll back table crafts.
-- `navigate()`: arrival check (`goal.isEnd`), stuck detection, 10 s think timeout for path decisions, escape-pillar fallback (`purpose: "escape"`), cancellation.
+- `navigate()`: arrival check (`goal.isEnd`), stuck detection (planning time and assist digs don't count; 20 s window while swimming), 10 s think timeout for path decisions, escape-pillar fallback (`purpose: "escape"`), cancellation. A failed move with the head underwater swims up for air before returning (`surfaceNow`).
+- **Long searches:** while a search is still running, pathfinder's executor trims the path to the bot each tick, so its node timer never refreshes and it resets as stuck every 3.5 s, restarting the search: a search needing more than ~3.5 s never finishes. `goTo surface` therefore plans the whole route first (`planPath`, 10 s), then walks it in legs of ~20 steps (`routeLegs`), re-planning from where it stands (<=3) after a failed leg or at the end of a partial plan.
 
 ### mineflayer layer
 Raw client + pathfinder, not exposed to Claude. `mineflayer-glue/` is the isolation point (bot factory, reconnect supervisor, event hooks: chat dispatch, stop side-channel, container capture, 5 s utility-block scan).
@@ -124,9 +126,9 @@ bots:
 | Category | Tools |
 |---|---|
 | Jobs | `achieve` `build` `surviveNight` `cancelJob` (+ `followPlayer`, a job) |
-| Perception | `observeSurroundings` `checkInventory` |
+| Perception | `inspect` (builds, terrain: for opinions) `observeSurroundings` `checkInventory` |
 | Chat | `say` `whisper` |
-| Movement | `goTo` `followPlayer` `stop` `pillarUp` |
+| Movement | `goTo` (incl. `surface`) `planRoute` (same path, no moving) `followPlayer` `stop` `pillarUp` |
 | World | `mineBlock` `mineBlocks` `placeBlock` `placeBlocks` |
 | Inventory | `pickUpNearby` `equipItem` `equipLoadout` `dropItem` `giveItemTo` `giveItemsTo` `getItems` (creative) |
 | Interaction | `activateBlock` `useOnEntity` `useItem` |
@@ -164,7 +166,7 @@ World knowledge is exact and cheap (programmatic beats summarization for facts);
 
 ## Bot state (in memory)
 
-Recent-actions log (5-min window; persisted history), player presence, task queue (persisted), current tool (name + args summary; observability only), the **cancellation flag** (cooperative; flipped by stop, chat pre-empt, death; reset at the start of every skill except `stop`), reservations (per job), and **reflexes** (`auto-behaviors.ts`; share one per-bot lock that `runSkill` waits on <=4 s): look at the nearest player when idle, auto-eat (food <= 14 or low health), wear better armor, swing back at hostiles that hurt the bot (even mid-dig; never players; not during `build`/`digIn`, which fight between actions themselves), `armTick` (night, idle, hostile within 6: best sword/axe), and `survivalTick` surfacing. The builder owns its hands (`melee-guard.ts` fights between actions; `build`/`digIn` are in the swing reflex's skip list).
+Recent-actions log (5-min window; persisted history; also records server-side teleports of 16+ blocks and respawns, `mineflayer-glue/teleport.ts`, so a task knows earlier talk about its surroundings is stale), player presence, task queue (persisted), current tool (name + args summary; observability only), the **cancellation flag** (cooperative; flipped by stop, chat pre-empt, death; reset at the start of every skill except `stop`), reservations (per job), and **reflexes** (`auto-behaviors.ts`; share one per-bot lock that `runSkill` waits on <=4 s): look at the nearest player when idle, auto-eat (food <= 14 or low health), wear better armor, swing back at hostiles that hurt the bot (even mid-dig; never players; not during `build`/`digIn`, which fight between actions themselves), `armTick` (night, idle, hostile within 6: best sword/axe), and `survivalTick` surfacing. The builder owns its hands (`melee-guard.ts` fights between actions; `build`/`digIn` are in the swing reflex's skip list).
 
 ## Resilience
 
@@ -192,7 +194,7 @@ src/
   planner/           plan (pure), recipes (minecraft-data adapter), knowledge/ (smelting fuel tools ores wood stations tags), cli
   build/             blueprints, site, support, materials, prepare, types (all pure)
   skills/            registry (tool list + descriptions), harness, one module per category, pathfinder-config, navigation, doors, structure-guard,
-                     tree-felling, surfacing, pillar, auto-behaviors, melee-guard, creative, flight, containers, item-naming, paced-clicks
+                     tree-felling, surfacing, path-assist, route, look, pillar, auto-behaviors, melee-guard, creative, flight, containers, item-naming, paced-clicks
   state/             actions-log player-presence task-queue current-tool cancellation reservations persist
   memory/            world-knowledge conversation-log
   observability/     telemetry(-types), aggregate, snapshot, log-buffer
