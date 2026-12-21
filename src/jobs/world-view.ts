@@ -10,11 +10,14 @@ import { readWorldKnowledge } from "../memory/world-knowledge.js";
 import { plan as planGoals } from "../planner/plan.js";
 import type { Goal, WorldView } from "../planner/types.js";
 import { currentGameMode } from "../skills/game-mode.js";
+import { huntableCounts } from "../skills/hunting.js";
 import { touchesLiquid, type ExcludeFn } from "./exhausted.js";
 import { isTreeLogName, speciesViewScore } from "../skills/tree-felling.js";
 
 export const DEFAULT_SCAN_RADIUS = 48;
 const STATION_RADIUS = 32;
+/** The client only sees entities this far out anyway (server tracking range for animals is 48-96). */
+const HUNT_RADIUS = 48;
 /** Nearest positions kept per block type (we only need count>0 and the nearest distance). */
 const PER_TYPE_COUNT = 8;
 const MAX_CONTAINER_DISTANCE = 200;
@@ -163,6 +166,7 @@ export async function buildWorldView(bot: Bot, goals: Goal[], radius: number = D
     inventory,
     gameMode: mode === "creative" ? "creative" : "survival",
     nearbyBlocks,
+    nearbyMobs: huntableCounts(bot, HUNT_RADIUS, exclude),
     stations,
     containers,
     position,

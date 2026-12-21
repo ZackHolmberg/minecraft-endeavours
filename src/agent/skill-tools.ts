@@ -31,6 +31,7 @@ import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-
 import type { Bot } from "mineflayer";
 import { jobLabel } from "../jobs/describe.js";
 import { getJobRunner } from "../jobs/registry.js";
+import { getRole } from "../role/registry.js";
 import { shouldCancelJobFor } from "../jobs/tools.js";
 import { recordConversation } from "../memory/conversation-log.js";
 import { markReply, recordEvent, summarizeArgs } from "../observability/telemetry.js";
@@ -142,7 +143,13 @@ async function withJobAutoCancel(
   run: () => Promise<SkillResult>,
 ): Promise<SkillResult> {
   const runner = getJobRunner(bot.username);
+  if (spec.name === "stop") getRole(bot.username)?.noteStop();
   if (!runner || !shouldCancelJobFor(spec.name, runner.isRunning())) return run();
+  if (runner.isChoreRunning()) {
+    // the bot's own chore, which nobody asked about: make way quietly (the role resumes by itself afterwards)
+    await runner.cancel(`making way for ${spec.name}`);
+    return run();
+  }
   const goals = runner.current() ? jobLabel(runner.current()!) : "?";
   console.log(`[${bot.username}] ${spec.name} while a job runs — cancelling job (${goals})`);
   await runner.cancel(`superseded by ${spec.name}`);

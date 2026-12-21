@@ -19,8 +19,9 @@
  */
 
 import type { Bot } from "mineflayer";
-import { eventLimiterFor, noteExternalChat } from "../jobs/ledger.js";
+import { eventLimiterFor, noteExternalChat, roleEventLimiterFor } from "../jobs/ledger.js";
 import { getJobRunner } from "../jobs/registry.js";
+import { getRole } from "../role/registry.js";
 import { recordConversation } from "../memory/conversation-log.js";
 import {
   isStopCommand,
@@ -109,6 +110,7 @@ export class NpcAgent {
     // v2: a running job is "in the middle of a task" even when no Haiku event is.
     const job = getJobRunner(bot.username);
     const stopsJob = job?.isRunning() === true && stopCmd;
+    if (stopCmd) getRole(bot.username)?.noteStop();
     if (stopsJob) {
       console.log(`[${bot.username}] stop command from ${event.sender} — cancelling the running job`);
       void job!.cancel(`${event.sender} said stop`);
@@ -137,6 +139,24 @@ export class NpcAgent {
       return;
     }
     this.backend.pushUserMessage(text);
+  }
+
+  /**
+   * Queue a `[role]` / `[noticed]` line from the standing role. Same path as a job event but with its own cap, so
+   * neither can crowd out the other.
+   */
+  pushRoleEvent(text: string): void {
+    if (this.backend.isRateLimited()) return;
+    if (!roleEventLimiterFor(this.opts.bot.username).allow()) {
+      console.warn(`[${this.opts.bot.username}] role event cap reached; dropping: ${text.slice(0, 120)}`);
+      return;
+    }
+    this.backend.pushUserMessage(text);
+  }
+
+  /** A task is in flight (only the Claude backend can tell). */
+  isBusy(): boolean {
+    return this.backend instanceof ClaudeBackend && this.backend.isBusy();
   }
 
   isRateLimited(): boolean {

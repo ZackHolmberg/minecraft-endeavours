@@ -16,6 +16,8 @@ export const LEDGER_WINDOW_MS = 30 * 60_000;
 export const LEDGER_MAX_FAILURES = 2;
 export const JOB_EVENT_WINDOW_MS = 10 * 60_000;
 export const JOB_EVENT_MAX = 3;
+export const ROLE_EVENT_WINDOW_MS = 60 * 60_000;
+export const ROLE_EVENT_MAX = 12;
 /** A failed build counts as "the same place" when its anchor or origin is within this many blocks of the new request. */
 export const BUILD_NEAR_BLOCKS = 16;
 /** Unfinished structures are remembered this long, so a later `build` resumes onto them instead of starting a second one. */
@@ -185,6 +187,7 @@ export class JobEventLimiter {
 
 const ledgers = new Map<string, GoalFailureLedger>();
 const limiters = new Map<string, JobEventLimiter>();
+const roleLimiters = new Map<string, JobEventLimiter>();
 const buildLedgers = new Map<string, BuildFailureLedger>();
 
 export function buildLedgerFor(username: string): BuildFailureLedger {
@@ -202,6 +205,13 @@ export function ledgerFor(username: string): GoalFailureLedger {
 export function eventLimiterFor(username: string): JobEventLimiter {
   let l = limiters.get(username);
   if (!l) limiters.set(username, (l = new JobEventLimiter()));
+  return l;
+}
+
+/** `[role]` / `[noticed]` events have their own cap: they are the bot's own chatter and must not use up the job results' allowance. */
+export function roleEventLimiterFor(username: string): JobEventLimiter {
+  let l = roleLimiters.get(username);
+  if (!l) roleLimiters.set(username, (l = new JobEventLimiter(ROLE_EVENT_WINDOW_MS, ROLE_EVENT_MAX)));
   return l;
 }
 

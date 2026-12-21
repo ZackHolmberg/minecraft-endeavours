@@ -204,7 +204,10 @@ export function describeEvent(e: TelemetryEvent): NotableView | null {
       case "chat_in":
         return e.isStop ? n("yellow", `stop from ${e.player}`) : null;
       case "chat_out":
+      case "role_chore":
         return null;
+      case "role_event":
+        return n("gray", `role ${e.event}: ${truncate(e.detail, 60)}`);
       case "nav":
         if (e.result === "arrived") return n("gray", `nav arrived ${e.label} (${fmtMs(e.durationMs)}, ${Math.round(e.distance)}b)`);
         if (e.result === "cancelled") return n("gray", `nav cancelled → ${e.label}`);

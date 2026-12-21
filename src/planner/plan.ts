@@ -30,6 +30,7 @@ import {
   TOOL_KINDS,
   type ToolKind,
 } from "./knowledge/index.js";
+import { HUNT_DROPS } from "./knowledge/mobs.js";
 import { bestToolFor, digSeconds, planSeconds, tunnelCells } from "./speedup.js";
 import type { Goal, Plan, PlanFn, PlanOptions, Step, Vec3, WorldView } from "./types.js";
 
@@ -46,6 +47,7 @@ type Method =
   | { t: "craft"; recipe: NormRecipe }
   | { t: "smelt"; input: string; fuel: string }
   | { t: "gather"; blocks: string[]; tool: string | null; toolHold: string | null; hint?: SearchHint }
+  | { t: "hunt"; mobs: string[] }
   | { t: "place"; item: string };
 
 interface Node {
@@ -82,6 +84,12 @@ class Planner {
     return (this.view.inventory[item] ?? 0) + (this.containerTotals.get(item) ?? 0);
   }
 
+  /** Mobs in view that may be hunted for `item`, nearest first. */
+  private huntable(item: string): string[] {
+    const near = this.view.nearbyMobs ?? {};
+    return (HUNT_DROPS[item] ?? []).filter((m) => (near[m]?.count ?? 0) > 0).sort((a, b) => near[a]!.nearest - near[b]!.nearest);
+  }
+
   /** Lower = more readily available. 0 owned; ~1 mineable in view; +1 per crafting layer; +2 smelting; INF = nothing in reach. */
   private cost(item: string, depth = 0, ignoreOwned = false): number {
     const m = ignoreOwned ? undefined : this.costMemo.get(item);
@@ -101,6 +109,7 @@ class Planner {
       const nb = this.view.nearbyBlocks[s.block];
       if (nb && nb.count > 0) best = Math.min(best, 1 + nb.nearest / 1000);
     }
+    for (const m of this.huntable(item)) best = Math.min(best, 2 + this.view.nearbyMobs![m]!.nearest / 1000);
     for (const r of this.book.recipes(item)) {
       let worst = 0;
       for (const ing of Object.keys(r.ingredients)) worst = Math.max(worst, this.cost(ing, depth + 1));
@@ -307,6 +316,11 @@ class Planner {
         node.deps = g.method.toolHold ? [g.method.toolHold] : [];
       } else if (g.fail) failures.push(g.fail);
     }
+    // 4. hunt
+    if (!node.method) {
+      const mobs = this.huntable(item);
+      if (mobs.length > 0) node.method = { t: "hunt", mobs };
+    }
     if (!node.method) {
       // Prefer a specific non-craft reason (e.g. "wheat needs a farm") over the craft chain.
       node.fail = failures.find((f) => !f.startsWith("cannot craft")) ?? failures[0] ?? this.noSourceReason(item);
@@ -337,6 +351,7 @@ class Planner {
 
   private noSourceReason(item: string): string {
     const mobs = this.book.mobsDropping(item);
+    if (HUNT_DROPS[item]) return `no_source: ${item} comes from hunting ${HUNT_DROPS[item]!.join(" / ")}, and there is none in view that may be hunted (not named, fenced in or young, and not the last two)`;
     if (mobs.length) return `not_obtainable: ${item} is a mob drop (${mobs.slice(0, 3).join(", ")}); mob hunting not supported`;
     return `not_obtainable: no known way to get ${item} (not craftable, smeltable or minable)`;
   }
@@ -398,7 +413,7 @@ class Planner {
       inv[k] = Math.max(0, (inv[k] ?? 0) + n);
     };
     for (const s of steps) {
-      if (s.op === "gather") add(s.item, s.count);
+      if (s.op === "gather" || s.op === "hunt") add(s.item, s.count);
       else if (s.op === "withdraw") add(s.item, s.count);
       else if (s.op === "craft") {
         const m = this.nodes.get(s.item)?.method;
@@ -491,6 +506,8 @@ class Planner {
         add(consumed, m.fuel, fuelCount);
         toolHold.set(FURNACE, 1);
         emit(key, { op: "smelt", input: m.input, output: key, count: rem, fuel: m.fuel, fuelCount });
+      } else if (m.t === "hunt") {
+        emit(key, { op: "hunt", item: key, count: rem, mobs: m.mobs });
       } else if (m.t === "gather") {
         if (m.toolHold) toolHold.set(m.toolHold, Math.max(toolHold.get(m.toolHold) ?? 0, 1));
         emit(key, { op: "gather", item: key, count: rem, blocks: m.blocks, tool: m.tool, ...(m.hint ? { searchHint: m.hint } : {}) });
@@ -503,7 +520,7 @@ class Planner {
     steps = mergeSteps(steps);
 
     const rawNeeds: Record<string, number> = {};
-    for (const s of steps) if (s.op === "gather" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
+    for (const s of steps) if (s.op === "gather" || s.op === "hunt" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
 
     if (steps.length > maxSteps) {
       unresolved.push({ item: "(plan)", count: 0, reason: `plan too deep: ${steps.length} steps exceeds limit ${maxSteps}` });
@@ -536,6 +553,7 @@ function describe(s: Step): string {
   switch (s.op) {
     case "withdraw": return `withdraw ${s.count} ${s.item}`;
     case "gather": return `gather ${s.count} ${s.item}`;
+    case "hunt": return `hunt ${s.mobs.join("/")} for ${s.count} ${s.item}`;
     case "craft": return `craft ${s.count} ${s.item}`;
     case "smelt": return `smelt ${s.count} ${s.input}`;
     case "place_station": return `place ${s.block}`;
@@ -664,7 +682,7 @@ function withSpeedups(book: RecipeBook, view: WorldView, goals: Goal[], opts: Pl
   }
   if (cur === base.steps) return base;
   const rawNeeds: Record<string, number> = {};
-  for (const s of cur) if (s.op === "gather" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
+  for (const s of cur) if (s.op === "gather" || s.op === "hunt" || s.op === "withdraw") rawNeeds[s.item] = (rawNeeds[s.item] ?? 0) + s.count;
   return { goals: base.goals, steps: cur, rawNeeds, unresolved: [], summary: summarize(cur, []) };
 }
 

@@ -18,7 +18,7 @@
  * successful launcher is the whole reply; the work happens without the model. `find` needs no follow-up: its result
  * says to end the turn and the answer arrives as a `[job finished]` task. `pixelArt` posts its own credit line.
  */
-export const EARLY_END_LAUNCHERS: ReadonlySet<string> = new Set(["achieve", "build", "followPlayer", "surviveNight", "find", "pixelArt"]);
+export const EARLY_END_LAUNCHERS: ReadonlySet<string> = new Set(["achieve", "build", "followPlayer", "surviveNight", "find", "pixelArt", "setRole"]);
 
 /** Tools that may share a turn with the say without needing a follow-up call (they start work or stop it and return). */
 export const EARLY_END_COMPANIONS: ReadonlySet<string> = new Set([...EARLY_END_LAUNCHERS, "cancelJob", "stop", "remember"]);

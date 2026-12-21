@@ -12,6 +12,8 @@ export function describeStep(s: Step): string {
       return `withdraw ${s.count} ${s.item}`;
     case "gather":
       return `gather ${s.count} ${s.item}`;
+    case "hunt":
+      return `hunt ${s.mobs.join("/")} for ${s.count} ${s.item}`;
     case "craft":
       return `craft ${s.count} ${s.item}`;
     case "smelt":
@@ -39,6 +41,7 @@ export function goalsText(goals: readonly Goal[]): string {
 
 /** Short name of what a job is doing: "achieve iron_pickaxe x1", "build house (...)", plus "→ deliver to X". */
 export function jobLabel(job: Job): string {
+  if (job.chore) return job.chore.label;
   if (job.kind === "follow" && job.follow) return `follow ${job.follow.player}`;
   if (job.kind === "find" && job.find) return `find ${job.find.block} (${job.find.action})`;
   const base = job.kind === "build" && job.build ? `build ${job.build.blueprint}${job.build.summary ? ` (${job.build.summary})` : ""}` : `achieve ${goalsText(job.generic ?? job.goals)}`;
@@ -66,6 +69,7 @@ export function remainingPlanText(job: Job, max = 8): string {
  * acknowledged the player.
  */
 export function formatJobEvent(job: Job): string | null {
+  if (job.chore) return null; // the role's own doing: nobody asked, nobody is waiting for news
   const who = job.requestedBy ? ` (requested by ${job.requestedBy} — tell them)` : "";
   const goals = jobLabel(job);
   const dur = formatDuration((job.endedAt ?? Date.now()) - job.startedAt);

@@ -16,7 +16,7 @@ Haiku task ── achieve | build | followPlayer | surviveNight ──► JobRun
 - **Job statuses:** `running done failed cancelled interrupted`. `cancelled` (player stop, `cancelJob`, replacement, death) and `interrupted` (disconnect, orchestrator restart) queue **no** event; `done`/`failed` do.
 - **Persistence:** `data/orchestrator/memory/<bot>/job.json`. On boot a `running` job becomes `interrupted`; it is never auto-resumed. Scaffold blocks a crashed build left are reclaimed ~5 s after spawn.
 - **Caps:** job 30 min (`JOB_MAX_MS`, one deadline across a build's phases); follow 30 min; per-step timeouts below. A cancel waits <=35 s for the in-flight step.
-- **Auto-cancel:** any Haiku tool call outside the exempt set cancels the running job first and prefixes the result "your running job ... was cancelled". Exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight find inspect planRoute cancelJob`.
+- **Auto-cancel:** any Haiku tool call outside the exempt set cancels the running job first and prefixes the result "your running job ... was cancelled". Exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build surviveNight find inspect planRoute cancelJob setRole`. A running role chore ends silently, without that prefix.
 - **Hooking:** `jobs/wire.ts` builds the runner for a connection (deps: world view, executors, explorer, relocator, build/deliver/follow/night deps, persistence, telemetry, ledger callbacks, the cancellation subscription) and registers the job-requester routing probe. It imports the agent; nothing else under `jobs/` may. An unwired dep (e.g. `night`) is only caught live: no wire-level test exists.
 
 ### Job event texts (`describe.ts`)
@@ -45,7 +45,8 @@ Haiku task ── achieve | build | followPlayer | surviveNight ──► JobRun
 - bread needs a table; wheat is gathered only if mature `wheat` crop blocks are in view, else unresolved ("needs a farm"). wheat_seeds come from short grass / tall grass / ferns (`knowledge/drops.ts`: minecraft-data lists no drops for grass; all drop seeds 1 in 8); `mineBlocks` counts the seeds, not the grass broken, and stops after 3x the expected breaks. torch: coal (owned/in view) else charcoal via smelting logs else coal with an underground hint.
 - Creative: empty steps, summary "creative: use getItems".
 - **Unresolved** reasons are tagged `unknown_item: not_obtainable: no_source: missing_tool: station_unavailable:` (`kindFromUnresolved` maps them to `FailureKind`). `achieve` refuses to start on any unresolved leaf; the rest of the partial plan is still reported.
-- **Not modelled:** mob drops (string, leather, beef, gunpowder), trading, fishing, farming/bonemeal, blast furnace/smoker/stonecutter/smithing/brewing, enchanting, dye cycles, buckets, silk touch/fortune, Nether/End routing (blocks of another dimension are unresolved), netherite. Item names must be exact minecraft-data names (the `achieve` tool adds did-you-mean).
+- **Hunting** (`knowledge/mobs.ts`, step `hunt {item, count, mobs}`): beef, leather, porkchop, mutton, chicken, feather, rabbit and the like come from farm animals in view (`WorldView.nearbyMobs`, counted by `skills/hunting.ts`). Never a named, leashed, boated, baby or fenced-in animal, nor one in water, and two grown ones of a kind are always left within 48 blocks. None in view = `no_source`; it does not search. Cooking goes through the normal `smelt` step.
+- **Not modelled:** hostile mob drops (string, gunpowder, bones), trading, fishing, farming/bonemeal, blast furnace/smoker/stonecutter/smithing/brewing, enchanting, dye cycles, buckets, silk touch/fortune, Nether/End routing (blocks of another dimension are unresolved), netherite. Item names must be exact minecraft-data names (the `achieve` tool adds did-you-mean).
 - Knowledge tables (`knowledge/`): `smelting` (furnace rules), `fuel` (burn units; coal 8, wood 1.5, ...), `tools` (tiers, ladder), `ores` (1.21 Y-bands, block dimension, crop override), `wood` (12 families), `stations`, `tags`, `drops` (chance drops minecraft-data leaves out). `recipes.ts` is the minecraft-data adapter (cached per `MC_VERSION`; a recipe needs a table iff its shape is wider/taller than 2 or has >4 shapeless inputs).
 
 ## Job kinds
@@ -55,6 +56,7 @@ Haiku task ── achieve | build | followPlayer | surviveNight ──► JobRun
 | `achieve` | `achieve({goals, deliverTo?})` | `goals`, `generic?`, `plan`, `stepIndex`, `replans`, `deliverTo?` | goals met (verified by a fresh re-plan returning empty), failure, cancel |
 | `build` | `build(...)`, `surviveNight(...)` | `build: BuildState` (blueprint, params, anchor, origin/facing, phase `materials|building|holding`, placed/total, `hold?: "night"`, `holdMode`, `pocket?`) | blueprint verified, failure, cancel |
 | `follow` | `followPlayer` | `follow: {player, dist}` | stop, cancel, replacement, non-exempt tool, failure, 30-min cap |
+| `chore` | the role controller only (`runner.startChore`) | `chore: {label}` | see *Role chores* |
 | `find` | `find` | `find: {block, blocks, action, count, origin?, found?, result?}` | located + acted, `no_source` / `missing_tool` failure, stop, cancel, 10-min cap |
 
 Common: `id`, `status`, `requestedBy` (conversation partner), `startedAt/endedAt`, `progress` (one-liner for the context), `failure`, `exhausted`, `relocations`, `scaffolds[]`.
@@ -176,12 +178,27 @@ The prep steps are the job's `plan` (goal = the tool, `FindState.prep`), run by 
 
 **Tunnel start** (`Explorer.tunnelToward`): when not even the first stair step is possible (a ledge, the rim of the hole the prep just mined, liquid beside it), the bot walks 8 blocks to other ground (toward the target, then sideways, then back) and starts there, instead of writing off every ore from the same bad spot. Natural leaves may be dug (the prep often ends among trees); the structure guard still protects built hedges.
 
+## Role chores (`src/role/`)
+
+A standing role (`setRole`, design and limits in [v2/SURVIVALIST.md](v2/SURVIVALIST.md)) runs short jobs of kind `chore` through the same runner. Differences from a requested job: any requested job or non-exempt tool replaces a chore, a chore never replaces a requested job; not persisted, reserves nothing, no `[job finished]` / `[job failed]` event, no `job_start` / `job_end` telemetry (`role_chore` instead).
+
+| Chore | When | What |
+|---|---|---|
+| `guard` | a hostile near a player or the bot (pre-empts any other chore) | fight or fall back, 12-block engage radius from the bot |
+| `return` | > 32 blocks from the group | follow the nearest member back, or search where they were last seen |
+| `sleep` / `inside` | a player is in bed / all players are in a building at night | sleep in a free bed (or its own, taken along again) / stand in the same room until morning |
+| `pickup` | it asked for food and some lies within 10 blocks | walk onto it |
+| `tidy` | < 6 free slots | throw out surplus its own chores brought in |
+| `food` / `cook` | nothing to eat, or food <= 12 / 2+ raw meat held | hunt and cook (raw when food <= 8), then berries |
+| `gather` | next rung: stone tools, iron tools and armor, 64 cobblestone / 16 logs / 32 dirt | plan with `bounded`, inside `role/bounds.ts` (32-block leash, 16 around a base, off buildings, <= 10 deep, only exposed ore unless the group is underground); no chests, no foreign furnaces |
+| `wander` | otherwise | a natural spot 5-20 blocks from the group |
+
 ## Night job (`surviveNight({useBed?, shelter?})`)
 
 A `build` job with `hold: "night"`. Refuses in creative, and by day (needs time in [10500, 23500); the refusal text says night starts ~12500). Order (`holdMode`): **bed** (a bed within 32 blocks or carried, unless `useBed:false`) -> `sleepIn`, re-sleeps if woken (<=3 tries), waits for dawn; else **pocket** (`pocket.ts` `choosePocket`, started within ~1 s: `down` = dig 3 straight down (1x2 room, top dug cell is the lid) or `hill` = 2 deep into a slope (4 cells, 2-block plug); natural diggable blocks only, no ore, no sand/gravel in or above a dug cell, no water/lava within 2, no crafted block within 3, every wall/floor/roof of the resting cell solid; cheapest by dig seconds + walk; the dig must yield enough dirt/cobble to seal, or filler is carried) -> centre on the column, dig from inside out (melee guard between digs), refill the lid from inside, wait until time >= 23500 with defend/eat live, at dawn dig the lid and `pillarUpBy(3)` out (or reopen the plug); else **hut** (`shelter` blueprint, 57 blocks: 30 wall + 25 roof + 2 plug; wall = cobblestone/dirt/planks held >= 57, else dirt dug by hand; built beside the requester by the normal Builder, then enter, close the door/plug, torch in a back corner if carried, wait, leave). `shelter:"hut"` skips the pocket; a failed dig-in fails the job with that hint. Hold waits run **outside any tracked skill** so reflexes stay live; hold timeout 18 min. Reflex support: at night, idle, hostile within 6 -> equip best sword/axe (`armTick`). Event: `[job finished] survived the night — <detail>`.
 
 ## Caveats / known gaps
-- Mob drops, farming loops, Nether, trading are unplannable (job refuses with a reason). Planner knows nothing about enchanting/brewing.
+- Hostile mob drops, farming loops, Nether, trading are unplannable (job refuses with a reason). Planner knows nothing about enchanting/brewing.
 - Explore has no torches, only digs down, ignores ore exposure, and ignores world-memory sightings. Hillside pocket, hut-after-failed-pocket, bed sleep and stone-ground pockets without a pickaxe are sim-tested only (see ROADMAP).
 - Builds: house/shelter flat roof only, no interior light, plain glass windows, no farm fence/harvest; structures use full blocks only (no stairs/slabs: stepped roofs), no furniture or interior walls; portal needs 10 obsidian + flint and steel; farm centre water needs a bucket; site radius 20, slope <=1, trees never cleared; `deliverTo` infers pick-up from entities vanishing.
 - A gather takes a tree's reachable bottom logs only (jungle canopy unreachable by design; no climbing/towering). Logs at the edge of reach (3+ above the floor) rank behind lower ones, and a log with no path writes off its whole tree (one failure at that height, two lower down; `treeToWriteOff`) so the batch moves on instead of failing log by log (live: 13 `no_path` failures at 3 tree clusters); the tree's positions go into the job's exhausted memory.

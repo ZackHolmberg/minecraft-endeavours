@@ -76,6 +76,7 @@ export function isNotable(e: { kind?: unknown; reflex?: unknown; ok?: unknown })
       return e.reflex !== "look";
     case "skill":
       return e.ok === false;
+    case "role_chore":
     case "chat_in":
     case "chat_out":
       return false;

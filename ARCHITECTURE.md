@@ -12,10 +12,11 @@ Design + as-shipped reference for the **AI NPC system**: Minecraft players backe
 ```
 Orchestrator            spawns/supervises bots, routes chat (aliases, continuity), stop side-channel
   └─ NPC Agent          per-bot Claude Agent SDK; a FRESH Haiku session per task (context block from disk)
+       ├─ Role          optional standing controller (`survivalist`): picks small chores and runs them as jobs, no LLM in the loop
        ├─ Jobs          background execution of goals: achieve / build / followPlayer / surviveNight
        │    ├─ Planner  pure: (goals, WorldView) -> ordered steps over minecraft-data + hand tables
        │    └─ Build    pure: blueprint geometry, site choice, support/scaffold order, material math
-       └─ Skills        41 tools (29 shown to the model) = primitives + composites; reflexes run without the LLM
+       └─ Skills        46 tools (34 shown to the model) = primitives + composites; reflexes run without the LLM
             └─ mineflayer + pathfinder (movement policy below)
                  └─ Paper server (docker compose)
 ```
@@ -121,11 +122,12 @@ bots:
 
 ## Skill catalogue
 
-41 registered tools (29 exposed to the model; 12 redundant ones are hidden, see SKILLS.md "Hidden from the model"); per-skill reference (signature, params, success/failure messages, caveats) in [SKILLS.md](SKILLS.md). All return `{ ok, message, state? }`; failure messages are specific enough for Claude to adapt ("no oak_log within 64 blocks").
+46 registered tools (34 exposed to the model; 12 redundant ones are hidden, see SKILLS.md "Hidden from the model"); per-skill reference (signature, params, success/failure messages, caveats) in [SKILLS.md](SKILLS.md). All return `{ ok, message, state? }`; failure messages are specific enough for Claude to adapt ("no oak_log within 64 blocks").
 
 | Category | Tools |
 |---|---|
 | Jobs | `achieve` `build` `surviveNight` `cancelJob` (+ `followPlayer`, a job) |
+| Role | `setRole` |
 | Perception | `inspect` (builds, terrain: for opinions) `observeSurroundings` `checkInventory` |
 | Chat | `say` `whisper` |
 | Movement | `goTo` (incl. `surface`) `planRoute` (same path, no moving) `followPlayer` `stop` `pillarUp` |
@@ -191,6 +193,8 @@ src/
   jobs/              runner (state machine), recovery (pure ladder), wire (bot hookup), tools (achieve/build/surviveNight/followPlayer/cancelJob),
                      world-view, explore, exhausted, ledger, reserve, describe (job events/context),
                      follow + night + pocket (pure), steps/ (gather craft smelt withdraw place-station build deliver follow night classify)
+  role/              controller (tick, pre-emption, events), group + chores + needs + bounds + guard + noticer + indoors + tidy (pure),
+                     guard-fight, work, item-work, bedtime, look-around (bot-bound), wire, tools (setRole)
   planner/           plan (pure), recipes (minecraft-data adapter), knowledge/ (smelting fuel tools ores wood stations tags), cli
   build/             blueprints, site, support, materials, prepare, types (all pure)
   skills/            registry (tool list + descriptions), harness, one module per category, pathfinder-config, navigation, doors, structure-guard,

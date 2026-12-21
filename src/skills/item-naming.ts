@@ -37,6 +37,8 @@ export function normalizeName(raw: string): string {
 function lookupWithPlural<T>(table: Record<string, T>, normalized: string): { data: T; key: string } | null {
   const direct = table[normalized];
   if (direct) return { data: direct, key: normalized };
+  // "raw_beef": the uncooked item is plain `beef` (raw_iron and co. are real keys and matched above)
+  if (normalized.startsWith("raw_") && table[`cooked_${normalized.slice(4)}`]) return lookupWithPlural(table, normalized.slice(4));
   for (const suffix of ["es", "s"]) {
     if (normalized.endsWith(suffix)) {
       const key = normalized.slice(0, -suffix.length);

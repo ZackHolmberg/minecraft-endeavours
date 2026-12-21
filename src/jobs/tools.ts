@@ -23,6 +23,7 @@ import { findPlayer } from "./steps/deliver.js";
 import { inventoryTotals } from "./world-view.js";
 import { ledgerFor } from "./ledger.js";
 import { getJobRunner } from "./registry.js";
+import { getRole } from "../role/registry.js";
 import type { AchieveResult, BuildSpec, FindAction } from "./types.js";
 
 /** Tools that never disturb a running job: reads, talk, notes, job control. Everything else is a new instruction. */
@@ -42,6 +43,7 @@ export const JOB_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   "inspect",
   "planRoute",
   "cancelJob",
+  "setRole",
 ]);
 
 /** True when calling `tool` should cancel the running job first (and tell the model so). */
@@ -314,6 +316,11 @@ export async function cancelJob(bot: Bot): Promise<SkillResult> {
   const runner = getJobRunner(bot.username);
   const job = runner?.current();
   if (!runner || !job || job.status !== "running") return { ok: true, message: "no job is running" };
+  if (job.chore) {
+    getRole(bot.username)?.noteStop();
+    await runner.cancel("cancelJob");
+    return { ok: true, message: `stopped what you were doing on your own (${job.chore.label}); you'll stay put for 10 minutes. If they want you to stop doing things on your own altogether, call setRole({ role: "none" }).` };
+  }
   await runner.cancel("cancelJob");
   return { ok: true, message: `cancelled the job (${job.kind === "achieve" ? goalsText(job.goals) : jobLabel(job)})` };
 }

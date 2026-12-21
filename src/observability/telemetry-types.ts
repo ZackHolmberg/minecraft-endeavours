@@ -180,6 +180,22 @@ export type TelemetryEvent =
       rung: string;
       detail: string;
     })
+  // ── Standing role (src/role/) ─────────────────────────────────────────
+  | (TelemetryBase & {
+      kind: "role_chore";
+      phase: "start" | "end";
+      /** ChoreKind: return | wander | ... */
+      chore: string;
+      label: string;
+      /** done | cancelled | interrupted | "failed: <kind> — <detail>"; null at the start. */
+      outcome: string | null;
+      durationMs: number;
+    })
+  | (TelemetryBase & {
+      kind: "role_event"; // something the role told the model about
+      event: string;
+      detail: string;
+    })
   | (TelemetryBase & {
       kind: "rate_limit";
       status: string;

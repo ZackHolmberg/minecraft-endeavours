@@ -9,7 +9,7 @@
 
 /** True for orchestrator-generated messages (not typed by a player). */
 export function isSyntheticMessage(text: string): boolean {
-  return text.startsWith("[job ");
+  return /^\[(job |role\]|noticed\])/.test(text);
 }
 
 export function coalesceMessages(batch: readonly string[]): string {

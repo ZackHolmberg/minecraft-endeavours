@@ -712,3 +712,50 @@ describe("gather no-progress watchdog", () => {
     }
   });
 });
+
+describe("role chores", () => {
+  const chore = (gate: Promise<void>) => ({ maxMs: 60_000, run: async () => (await gate, { ok: true as const, detail: "done" }) });
+  const never = new Promise<void>(() => {});
+
+  it("ends quietly: no event for the model, nothing persisted, the last requested job stays visible", async () => {
+    const h = harness({ plans: [mkPlan([gatherStep("oak_log", 3)]), mkPlan([])], script: () => okRes() });
+    await h.runner.start([{ item: "oak_log", count: 3 }], "Alex");
+    await until(() => h.ended.length === 1);
+    const saves = h.saved.length;
+    const r = await h.runner.startChore("wandering", chore(Promise.resolve()));
+    expect(r.ok).toBe(true);
+    const job = await (r as { ended: Promise<Job> }).ended;
+    expect(job.status).toBe("done");
+    expect(h.ended.filter((j) => !j.chore)).toHaveLength(1);
+    expect(h.saved).toHaveLength(saves);
+    expect(h.runner.currentRequested()!.requestedBy).toBe("Alex");
+  });
+
+  it("never replaces a requested job, running or still being planned", async () => {
+    let plan!: () => void;
+    const planned = new Promise<void>((r) => (plan = r));
+    const h = harness({ plans: [mkPlan([gatherStep("oak_log", 3)])], script: () => never.then(() => okRes()), buildView: async () => (await planned, VIEW) });
+    const starting = h.runner.start([{ item: "oak_log", count: 3 }], "Alex");
+    expect(h.runner.hasRequestedJob()).toBe(true);
+    const chored = h.runner.startChore("wandering", chore(never));
+    plan();
+    expect((await starting).ok).toBe(true);
+    expect(await chored).toMatchObject({ ok: false });
+    expect(h.runner.current()!.kind).toBe("achieve");
+  });
+
+  it("gives way to a requested job", async () => {
+    const h = harness({ plans: [mkPlan([gatherStep("oak_log", 3)]), mkPlan([])], script: () => okRes() });
+    let release!: () => void;
+    const r = await h.runner.startChore("wandering", chore(new Promise((res) => (release = res))));
+    expect(h.runner.isChoreRunning()).toBe(true);
+    expect(h.runner.hasRequestedJob()).toBe(false);
+    const starting = h.runner.start([{ item: "oak_log", count: 3 }], "Alex");
+    await until(() => h.stops > 0);
+    release();
+    expect((await (r as { ended: Promise<Job> }).ended).status).toBe("cancelled");
+    expect((await starting).ok).toBe(true);
+    await until(() => h.ended.length === 1);
+    expect(h.runner.isChoreRunning()).toBe(false);
+  });
+});

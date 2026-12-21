@@ -21,6 +21,7 @@ import {
 } from "../memory/conversation-log.js";
 import { jobContextLines } from "../jobs/describe.js";
 import { getJobRunner } from "../jobs/registry.js";
+import { getRole } from "../role/registry.js";
 import { getBotState } from "../state/index.js";
 import { CONTAINER_SCAN_RADIUS, findNearbyContainers } from "../skills/containers.js";
 import { observeSurroundings, type ObserveSurroundingsState } from "../skills/perception.js";
@@ -61,7 +62,13 @@ export async function buildAgentContext(bot: Bot, opts: { midTask?: boolean } = 
     L.push("# Right now (a task of yours is still running; the inventory above is live)");
     L.push(`running: ${tool.name}${tool.detail ? ` ${tool.detail}` : ""} for ${Math.round((Date.now() - tool.since) / 1000)}s — it has not returned yet`);
   }
-  const job = jobContextLines(getJobRunner(bot.username)?.current() ?? null);
+  const role = getRole(bot.username);
+  const doing = role?.status();
+  if (role && doing) {
+    L.push("");
+    L.push(`# Role: ${role.role()} — ${doing}`);
+  }
+  const job = jobContextLines(getJobRunner(bot.username)?.currentRequested() ?? null);
   if (job.length > 0) {
     L.push("");
     L.push("# Current job");

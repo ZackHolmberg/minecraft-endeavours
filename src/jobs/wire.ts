@@ -136,6 +136,7 @@ export async function attachJobRunner(bot: Bot, username: string, state: BotStat
       });
     },
     onEnd: (job) => {
+      if (job.chore) return; // the role controller awaits its chores itself (src/role/controller.ts)
       // Loop guard (H2): remember failures so `achieve` can refuse a goal that keeps failing.
       if (job.kind === "follow" || job.kind === "find") {
         // not goal-keyed: a follow that ended is never a "this goal keeps failing" signal

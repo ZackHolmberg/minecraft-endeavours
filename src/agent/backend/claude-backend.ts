@@ -52,7 +52,7 @@
  * more quota per ARCHITECTURE.md "Resilience".
  */
 
-import { coalesceMessages, expectsReply, isDirectAddress, isStatusQuestion, silentNudgeText } from "../coalesce.js";
+import { coalesceMessages, expectsReply, isDirectAddress, isStatusQuestion, isSyntheticMessage, silentNudgeText } from "../coalesce.js";
 import {
   query,
   type Query,
@@ -1022,7 +1022,7 @@ export class ClaudeBackend implements AgentBackend {
       // Orchestrator-only tasks (nudge / job report) must not restate what was just said (see chat.ts).
       setNearDuplicateGuard(
         this.opts.bot.username,
-        batch.every((m) => m.startsWith("[orchestrator note")) ? "nudge" : batch.every((m) => m.startsWith("[orchestrator note") || m.startsWith("[job ")) ? "report" : "off",
+        batch.every((m) => m.startsWith("[orchestrator note")) ? "nudge" : batch.every((m) => m.startsWith("[orchestrator note") || isSyntheticMessage(m)) ? "report" : "off",
       );
       this.task = active;
       active.input.push(userMessage(context ? `${context}\n\n${body}` : body));
@@ -1125,7 +1125,9 @@ export class ClaudeBackend implements AgentBackend {
           ? "orchestrator-note"
           : t.request.startsWith("[job ")
             ? "job-event"
-            : "unknown"),
+            : isSyntheticMessage(t.request)
+              ? "role-event"
+              : "unknown"),
       sessionMode: this.mode,
       coalesced: t.coalesced,
       queueWaitMs: Math.max(0, now - arrived),

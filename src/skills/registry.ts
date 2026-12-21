@@ -27,6 +27,7 @@ import type { Bot } from "mineflayer";
 import { z } from "zod";
 import { achieve, build, cancelJob, find, followPlayer as followPlayerJob, surviveNight } from "../jobs/tools.js";
 import { pixelArt } from "../pixelart/skill.js";
+import { setRole } from "../role/tools.js";
 import { setChatGuardToolNames } from "./chat.js";
 import { runSkill, type RunSkillOptions } from "./harness.js";
 import type { SkillResult } from "./types.js";
@@ -727,6 +728,16 @@ export const SKILL_SPECS: SkillSpec[] = [
       shelter: z.enum(["dig", "hut"]).optional().describe("hut = build the 3x3 hut instead of digging in (default dig)"),
     },
     run: withParams("surviveNight", surviveNight, READ_ONLY),
+    surfaces: CLAUDE_ONLY,
+  },
+  {
+    name: "setRole",
+    description:
+      "Switch your standing role. 'survivalist' = play alongside the players on your own initiative: stay near the group, fight off mobs that threaten them, make your own tools, find food, gather some basics and wander while nobody needs you. Use it when a player wants company or a helper with no specific task ('play with us', 'tag along', 'hang out', 'do your own thing', 'be useful'). It runs by itself in the background, pauses for anything a player asks and carries on afterwards. 'none' = back to only doing what you're asked ('stop wandering', 'just stand by'). Survival only. Not for 'follow me' (followPlayer).",
+    schema: {
+      role: z.enum(["survivalist", "none"]).describe("survivalist = on; none = off"),
+    },
+    run: withParams("setRole", setRole, READ_ONLY),
     surfaces: CLAUDE_ONLY,
   },
   {

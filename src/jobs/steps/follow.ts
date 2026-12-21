@@ -60,7 +60,7 @@ async function runFollow(bot: Bot, spec: FollowState, ctx: FollowRunContext): Pr
   state?.cancellation.begin();
   ensureMovements(pBot);
 
-  const tracker = new FollowTracker({ dist: spec.dist });
+  const tracker = new FollowTracker({ dist: spec.dist, ...(spec.lastSeen ? { lastSeen: spec.lastSeen } : {}) });
   const gate = new FlightGate();
   /** Flight stuck watch: where the bot was when it last moved >= 1.5 blocks (or hovered next to the player), and when. Still there after FLY_BLOCKED_LAND_MS => land. */
   let flyAnchor: Vec3 | null = null;

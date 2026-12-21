@@ -331,3 +331,15 @@ function buildMovements(bot: BotWithPathfinder, digging = false): MovementsT {
   });
   return m;
 }
+
+/**
+ * Stop walking. `pathfinder.stop()` only raises a flag that is read at the next path node: with no path to walk the flag
+ * stays up and kills the NEXT goto at its first step ("Path was stopped before it could be completed"). Clearing the
+ * goal while idle drops the flag.
+ */
+export function stopWalking(bot: Bot): void {
+  const pf = (bot as Bot & { pathfinder?: { stop(): void; isMoving?: () => boolean; setGoal?: (g: null) => void } }).pathfinder;
+  if (!pf) return;
+  pf.stop();
+  if (pf.isMoving?.() === false) pf.setGoal?.(null);
+}

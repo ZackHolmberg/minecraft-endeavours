@@ -54,7 +54,8 @@ const IDLE_LOOK_RANGE = 6;
 const AUTO_EAT_FOOD_AT = 14;
 const AUTO_EAT_STARVING = 6;
 const AUTO_EAT_RETRY_MS = 4_000;
-const AUTO_EAT_NO_FOOD_BACKOFF_MS = 60_000;
+/** Short: food can turn up any moment (hunted, picked up, handed over) and the check is cheap. */
+const AUTO_EAT_NO_FOOD_BACKOFF_MS = 5_000;
 const DEFEND_WINDOW_MS = 8_000;
 const DEFEND_REACH = 3;
 const REFLEX_LOCK_MAX_WAIT_MS = 4_000;

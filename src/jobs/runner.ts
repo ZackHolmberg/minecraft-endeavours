@@ -154,6 +154,23 @@ export interface FindDeps {
   run: (spec: FindState, ctx: FindRunContext) => Promise<FindOutcome>;
 }
 
+/** What a role chore is and does (src/role): `run` is the bot-bound work, stopped by `ctx.signal` / the stop flag or after `maxMs`. */
+export interface ChoreWork {
+  maxMs: number;
+  run: (ctx: ChoreRunContext) => Promise<StepResult>;
+}
+
+export interface ChoreRunContext {
+  signal: AbortSignal;
+  jobId: string;
+  /** Epoch ms after which the runner stops the chore. */
+  deadline: number;
+  record: (e: TelemetryInput) => void;
+  progress: (text: string) => void;
+  /** Make the running skill wind down (a stalled step) without this counting as a player's stop. */
+  requestStop: () => void;
+}
+
 /** Hand `goals` to player `to`; verifies the hand-over. */
 export type DeliverFn = (to: string, goals: Goal[], ctx: StepRunContext) => Promise<StepResult>;
 
@@ -265,6 +282,8 @@ export function stepTimeoutMs(s: Step): number {
   switch (s.op) {
     case "gather":
       return Math.min(15 * 60_000, 4 * 60_000 + s.count * 20_000);
+    case "hunt":
+      return Math.min(10 * 60_000, 2 * 60_000 + s.count * 30_000);
     case "smelt":
       return 60_000 + s.count * 12_000;
     case "craft":
@@ -296,11 +315,16 @@ export class JobRunner {
   private buildReserve: Record<string, number> = {};
   private reclaiming: Promise<void> | null = null;
   private reclaimCtrl: AbortController | null = null;
+  /** Requested jobs queued or being planned: a role chore must not start in front of one. */
+  private requestsPending = 0;
+  /** The last job someone asked for. A chore replaces `job` but not this: the model should still see how its last job went. */
+  private lastRequested: Job | null = null;
 
   constructor(private readonly deps: RunnerDeps) {
     this.now = deps.now ?? Date.now;
     const prev = deps.load();
     this.job = prev;
+    this.lastRequested = prev;
     if (prev && prev.status === "running") {
       prev.status = "interrupted";
       prev.endedAt = this.now();
@@ -314,37 +338,86 @@ export class JobRunner {
     return this.job?.status === "running";
   }
 
-  /** The running job, or the last finished one (for the context block). */
+  /** The running job, or the last finished one. */
   current(): Job | null {
     return this.job;
   }
 
-  /** Plan and start a job. Serialized: a new start cancels the running job first. */
-  start(goals: Goal[], requestedBy: string | null, opts: { deliverTo?: string | null } = {}): Promise<AchieveResult> {
-    const run = this.chain.then(() => this.startInner(goals, requestedBy, opts.deliverTo ?? null));
+  /** A role chore (not something anyone asked for) is what is running. */
+  isChoreRunning(): boolean {
+    return this.isRunning() && this.job?.chore !== undefined;
+  }
+
+  /** A job someone asked for is running, queued or being planned. */
+  hasRequestedJob(): boolean {
+    return this.requestsPending > 0 || (this.isRunning() && this.job?.chore === undefined);
+  }
+
+  /** The running or last job someone asked for, leaving role chores out (for the context block). */
+  currentRequested(): Job | null {
+    return this.job && this.job.chore === undefined ? this.job : this.lastRequested;
+  }
+
+  /** Queue a requested job start behind whatever start is in progress. */
+  private request(fn: () => Promise<AchieveResult>): Promise<AchieveResult> {
+    this.requestsPending += 1;
+    const run = this.chain.then(fn).finally(() => {
+      this.requestsPending -= 1;
+    });
     this.chain = run.catch(() => undefined);
     return run;
+  }
+
+  /**
+   * Start a role chore. Unlike a requested job it never replaces anything: with a job running, queued or being planned it
+   * is refused. It is not persisted and queues no event for the model. `ended` resolves with the job once it is over.
+   */
+  startChore(label: string, work: ChoreWork): Promise<{ ok: true; ended: Promise<Job> } | { ok: false; message: string }> {
+    const run = this.chain.then(() => {
+      if (this.disposed) return { ok: false as const, message: "job runner is shut down" };
+      if (this.isRunning() || this.requestsPending > 0 || this.reclaiming) return { ok: false as const, message: "busy with a job" };
+      const now = this.now();
+      const job: Job = {
+        id: newJobId(now),
+        kind: "chore",
+        goals: [],
+        requestedBy: null,
+        status: "running",
+        startedAt: now,
+        endedAt: null,
+        plan: { goals: [], steps: [], rawNeeds: {}, unresolved: [], summary: "" },
+        stepIndex: 0,
+        replans: 0,
+        progress: label,
+        failure: null,
+        chore: { label },
+      };
+      this.launch(job, label, {}, (j, c) => this.runChoreJob(j, c, work));
+      const loop = this.loop!;
+      return { ok: true as const, ended: loop.then(() => job) };
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Plan and start a job. Serialized: a new start cancels the running job first. */
+  start(goals: Goal[], requestedBy: string | null, opts: { deliverTo?: string | null } = {}): Promise<AchieveResult> {
+    return this.request(() => this.startInner(goals, requestedBy, opts.deliverTo ?? null));
   }
 
   /** Slice 3: plan the materials gap, then start a build job (site chosen up front). */
   startBuild(spec: BuildSpec, requestedBy: string | null): Promise<AchieveResult> {
-    const run = this.chain.then(() => this.startBuildInner(spec, requestedBy));
-    this.chain = run.catch(() => undefined);
-    return run;
+    return this.request(() => this.startBuildInner(spec, requestedBy));
   }
 
   /** Start a follow job (replaces the running job). Returns at once; the follow runs until stopped, failed or the 30-min cap. */
   startFollow(spec: FollowState, requestedBy: string | null): Promise<AchieveResult> {
-    const run = this.chain.then(() => this.startFollowInner(spec, requestedBy));
-    this.chain = run.catch(() => undefined);
-    return run;
+    return this.request(() => this.startFollowInner(spec, requestedBy));
   }
 
   /** Start a find job (replaces the running job). Returns at once; the search runs up to 10 minutes. */
   startFind(spec: FindState, requestedBy: string | null): Promise<AchieveResult> {
-    const run = this.chain.then(() => this.startFindInner(spec, requestedBy));
-    this.chain = run.catch(() => undefined);
-    return run;
+    return this.request(() => this.startFindInner(spec, requestedBy));
   }
 
   private async startFindInner(spec: FindState, requestedBy: string | null): Promise<AchieveResult> {
@@ -588,7 +661,7 @@ export class JobRunner {
 
   /** The previous job, when it was an unfinished build of this blueprint near `spec.anchor` (job.json survives restarts). */
   private partialFromLastJob(spec: BuildSpec): ReturnType<BuildHistory["partial"]> {
-    const prev = this.job;
+    const prev = this.currentRequested();
     const b = prev?.build;
     if (!prev || !b || prev.kind !== "build" || prev.status === "running" || prev.status === "done") return null;
     if (b.blueprint !== spec.blueprint || !b.origin || !b.facing || b.placed <= 0 || b.placed >= b.total) return null;
@@ -640,9 +713,11 @@ export class JobRunner {
     // Scaffold blocks an earlier job left standing stay on the books (the next build removes them).
     if (!job.scaffolds && this.job?.scaffolds?.length) job.scaffolds = this.job.scaffolds.map((c) => ({ ...c }));
     this.job = job;
+    if (!job.chore) this.lastRequested = job;
     this.persist(job);
-    this.reservePlan(job.plan);
-    this.deps.record({ kind: "job_start", jobId: job.id, goals: job.kind === "build" ? [{ item: `build:${job.build!.blueprint}`, count: 1 }, ...job.goals] : job.kind === "follow" ? [{ item: `follow:${job.follow!.player}`, count: 1 }] : job.kind === "find" ? [{ item: `find:${job.find!.block}`, count: 1 }] : job.goals, steps: job.plan.steps.length + (job.kind === "build" ? 1 : 0) });
+    if (!job.chore) this.reservePlan(job.plan);
+    // a chore is recorded as `role_chore` instead: job statistics are about what players asked for
+    if (!job.chore) this.deps.record({ kind: "job_start", jobId: job.id, goals: job.kind === "build" ? [{ item: `build:${job.build!.blueprint}`, count: 1 }, ...job.goals] : job.kind === "follow" ? [{ item: `follow:${job.follow!.player}`, count: 1 }] : job.kind === "find" ? [{ item: `find:${job.find!.block}`, count: 1 }] : job.goals, steps: job.plan.steps.length + (job.kind === "build" ? 1 : 0) });
     const ctrl = new AbortController();
     this.ctrl = ctrl;
     this.loop = body(job, ctrl).catch((err) => {
@@ -689,7 +764,7 @@ export class JobRunner {
       return;
     }
     const step = job.plan.steps[Math.min(job.stepIndex, job.plan.steps.length - 1)] ?? PHASE_STEP; // builds / night holds with no material steps have none
-    const what = job.kind === "follow" ? `following ${job.follow?.player ?? "the player"}` : job.kind === "find" ? `finding ${job.find?.block ?? "a block"}` : describeStep(step);
+    const what = job.kind === "follow" ? `following ${job.follow?.player ?? "the player"}` : job.kind === "find" ? `finding ${job.find?.block ?? "a block"}` : job.chore ? job.chore.label : describeStep(step);
     const failure: StepFailure =
       reason === "death"
         ? { kind: "died", step, detail: `the bot died during "${what}" (its items dropped where it died)`, attempts: 1 }
@@ -751,6 +826,7 @@ export class JobRunner {
   }
 
   private persist(job: Job): void {
+    if (job.chore) return; // job.json keeps the last requested job (and its scaffolds) across a restart
     try {
       this.deps.save(job);
     } catch {
@@ -759,7 +835,7 @@ export class JobRunner {
   }
 
   private recordEnd(job: Job): void {
-    this.deps.record({
+    if (!job.chore) this.deps.record({
       kind: "job_end",
       jobId: job.id,
       status: job.status,
@@ -1189,6 +1265,23 @@ export class JobRunner {
     if (job.status !== "running" || ctrl.signal.aborted) return;
     if (out.ok) this.finish(job, "done", null);
     else this.finish(job, "failed", { kind: out.kind, step: PHASE_STEP, detail: out.detail, attempts: 1 });
+  }
+
+  /** Role chore body: the work under its own time limit. */
+  private async runChoreJob(job: Job, ctrl: AbortController, work: ChoreWork): Promise<void> {
+    const res = await this.timed(PHASE_STEP, job.chore!.label, work.maxMs, () =>
+      work.run({
+        signal: ctrl.signal,
+        jobId: job.id,
+        deadline: job.startedAt + work.maxMs,
+        record: (e) => this.deps.record(e),
+        progress: (text) => this.setProgress(job, text),
+        requestStop: () => this.stopInternal(),
+      }),
+    );
+    if (job.status !== "running" || ctrl.signal.aborted) return;
+    if (res.ok) this.finish(job, "done", null);
+    else this.finish(job, "failed", res.failure);
   }
 
   /** Find job body: the bot-bound runner does the work under a hard cap; this maps how it ended onto the job status. */

@@ -9,7 +9,7 @@ import { IAlert, IChat, ICheck, IDoor, IHeart, IMap, ISkull, IWifiOff, IZap, ICl
 
 const NOTABLE_KINDS = [
   "task_start", "task_end", "guard_refusal", "skill", "nav", "door", "pillar", "structure_skip",
-  "reflex", "hurt", "death", "connection", "loop_lag", "rate_limit",
+  "reflex", "hurt", "death", "connection", "loop_lag", "rate_limit", "role_event",
 ];
 const MAX = 80;
 
@@ -18,7 +18,7 @@ function isNotable(e: TelemetryEvent): boolean {
   if (e.kind === "reflex") return e.reflex !== "look";
   if (e.kind === "skill") return !e.ok;
   if (e.kind === "step") return !e.ok;
-  if (e.kind === "chat_in" || e.kind === "chat_out") return false;
+  if (e.kind === "chat_in" || e.kind === "chat_out" || e.kind === "role_chore") return false;
   return true;
 }
 
@@ -70,6 +70,10 @@ export function describe(e: TelemetryEvent): Described {
       return { icon: <IZap />, tone: e.ok ? "" : "warn", title: `Step ${e.op} ${e.item}: ${e.ok ? "ok" : "failed"}`, detail: `${fmtMs(e.durationMs)}${e.failureKind ? ` · ${e.failureKind}` : ""}` };
     case "recovery":
       return { icon: <IAlert />, tone: "warn", title: `Recovery: ${e.rung}`, detail: e.detail };
+    case "role_chore":
+      return { icon: <IBot />, tone: "", title: `On its own: ${e.label}${e.phase === "end" ? ` (${e.outcome ?? "ended"})` : ""}`, detail: e.phase === "end" ? fmtMs(e.durationMs) : undefined };
+    case "role_event":
+      return { icon: <IBot />, tone: "info", title: `Role: ${e.event}`, detail: e.detail };
     case "chat_in":
       return { icon: <IChat />, tone: "", title: `Chat from ${e.player}` };
     case "chat_out":

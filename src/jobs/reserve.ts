@@ -24,6 +24,7 @@ export function planReservations(plan: Plan): Record<string, number> {
   for (const s of plan.steps) {
     switch (s.op) {
       case "gather":
+      case "hunt":
       case "withdraw":
         add(s.item);
         break;

@@ -5,6 +5,7 @@ import { NpcAgent, registerAgent, unregisterAgent } from "./agent/npc-agent.js";
 import { loadConfig } from "./config.js";
 import { attachJobRunner } from "./jobs/wire.js";
 import { unregisterJobRunner } from "./jobs/registry.js";
+import { attachRole, unregisterRole } from "./role/wire.js";
 import {
   registerSupervisor,
   startBotSupervisor,
@@ -51,9 +52,11 @@ const supervisors: BotSupervisor[] = config.bots.map((botConfig) => {
       // world.json). Replacing in the registry triggers `stop()` on the
       // previous agent.
       registerAgent(botConfig.username, new NpcAgent({ bot, botConfig }));
-      void attachJobRunner(bot, botConfig.username, state).catch((err) => {
-        console.error(`[${botConfig.username}] job runner setup failed:`, err);
-      });
+      void attachJobRunner(bot, botConfig.username, state)
+        .then((runner) => attachRole(bot, botConfig.username, allBotUsernames, state, runner))
+        .catch((err) => {
+          console.error(`[${botConfig.username}] job runner setup failed:`, err);
+        });
       attachBotEventHooks(bot, botConfig.username, allBotUsernames, state);
     },
   });
@@ -73,6 +76,7 @@ const shutdown = async (signal: string): Promise<void> => {
   stopSnapshotWriter();
   // Runners first: a running job ends as `interrupted` (persisted, no event) before
   // the bots disconnect, instead of failing steps on a dead connection.
+  for (const s of supervisors) unregisterRole(s.username);
   await Promise.all(supervisors.map((s) => unregisterJobRunner(s.username)));
   await Promise.all(supervisors.map((s) => s.stop()));
   await Promise.all(supervisors.map((s) => unregisterAgent(s.username)));

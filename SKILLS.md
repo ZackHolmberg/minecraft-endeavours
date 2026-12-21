@@ -21,11 +21,12 @@ For higher-level design see [ARCHITECTURE.md](ARCHITECTURE.md); the planner, job
 
 ## Status
 
-All 41 registered tools are shipped. Pending (low value, see [ROADMAP.md](ROADMAP.md)): `findBlock`, `findEntity`, `lookAt`, `wait`.
+All 46 registered tools are shipped. Pending (low value, see [ROADMAP.md](ROADMAP.md)): `findBlock`, `findEntity`, `lookAt`, `wait`.
 
 | Group | Tools | Notes |
 |---|---|---|
 | **Jobs (v2)** | `achieve`, `build`, `pixelArt`, `surviveNight`, `find`, `cancelJob`, `followPlayer` | Start/stop background jobs and return at once. See [Job tools](#job-tools-v2). |
+| Role | `setRole` | Standing behaviour between requests. See [`setRole`](#setrole--play-alongside-the-players). |
 | Perception / chat | `inspect`, `observeSurroundings`, `checkInventory`, `say`, `whisper` | `inspect`: measured look at a build or the terrain, for opinions. |
 | Movement | `goTo`, `planRoute`, `stop`, `pillarUp` | `goTo`: natural-terrain-only digging, no placing; `surface` target. `planRoute`: the same path, described without moving. |
 | World | `mineBlock`, `mineBlocks`, `placeBlock`, `placeBlocks` | v2: counts what lands in the inventory. |
@@ -732,6 +733,19 @@ cancelJob(bot): Promise<SkillResult>
 |---|---|
 | Success | `cancelled the job (<goals or label>)` · `no job is running` (ok:true) |
 | Failures | None. No `[job …]` event follows a cancel. |
+
+### `setRole` — play alongside the players
+
+```ts
+setRole(bot, { role: "survivalist" | "none" }): Promise<SkillResult>
+```
+
+`survivalist` keeps the bot near the group and busy on its own: it guards the players, makes its tools, hunts and cooks, keeps a small stock of blocks, wanders, sleeps when they sleep and mentions a rare find. It pauses for every request and carries on afterwards; "stop" stands it down for 10 minutes; it survives a restart (`role.json`). No model calls while it runs, apart from a few events: `[role] hungry`, `lost the group`, `milestone`, and `[noticed]` (at most one per 5 min, each find once). Chores: JOBS.md *Role chores*.
+
+| | |
+|---|---|
+| Success | `you're now a survivalist: …` · `stopped being a survivalist; you now only do what players ask` · `no role was on` |
+| Failures | `you're in creative mode: there is nothing to survive. This role only works in survival.` · `roles aren't available right now` |
 
 ## Batch variants
 

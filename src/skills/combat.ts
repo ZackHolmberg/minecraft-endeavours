@@ -6,6 +6,7 @@ import type { Entity } from "prismarine-entity";
 import type { Item } from "prismarine-item";
 import { Vec3 } from "vec3";
 import { getBotState } from "../state/index.js";
+import { customName, isKept } from "./kept.js";
 import { ensureMovements, type BotWithPathfinder } from "./pathfinder-config.js";
 import type { SkillResult } from "./types.js";
 
@@ -43,6 +44,52 @@ export function swingCooldownMs(heldName: string | undefined): number {
 }
 
 
+/** A fully charged sword swing sweeps everything next to the target. */
+const SWEEP_RADIUS = 3;
+/** Swing interval that never reaches the charge a sweep needs (0.9 of ~625 ms). */
+const NO_SWEEP_MS = 500;
+
+/**
+ * Paced melee that never sweeps: with anyone or anything but another monster next to the target, the blow lands
+ * before the sword is fully charged. Shared by the role's guard and hunting (the caller does the moving).
+ */
+export class Swinger {
+  private last = 0;
+  constructor(private readonly bot: Bot) {}
+
+  async arm(): Promise<void> {
+    const w = pickBestWeapon(this.bot);
+    if (w && this.bot.heldItem?.type !== w.type) await this.bot.equip(w, "hand").catch(() => {});
+  }
+
+  private bystanderNear(target: Entity): boolean {
+    const bot = this.bot;
+    return Object.values(bot.entities).some(
+      (e) => e && e !== bot.entity && e !== target && (e.type === "player" || (e.type !== "projectile" && /passive|animal|villager|npc/i.test(e.kind ?? ""))) && e.position.distanceTo(target.position) <= SWEEP_RADIUS,
+    );
+  }
+
+  /** Hit `target` if it is in reach and the weapon is ready. True when a blow was struck. */
+  async tryHit(target: Entity): Promise<boolean> {
+    const bot = this.bot;
+    if (bot.entity.position.distanceTo(target.position) > ATTACK_REACH) return false;
+    const now = Date.now();
+    const held = bot.heldItem?.name;
+    const wait = swingCooldownMs(held);
+    const careful = held?.endsWith("_sword") === true && this.bystanderNear(target);
+    if (careful && now - this.last > wait * 0.85) {
+      bot.swingArm("right"); // spend the full charge on air, then strike before it is back
+      this.last = now;
+      return false;
+    }
+    if (now - this.last < (careful ? NO_SWEEP_MS : wait)) return false;
+    await bot.lookAt(target.position.offset(0, (target.height ?? 1.6) * 0.8, 0), true).catch(() => {});
+    bot.attack(target);
+    this.last = now;
+    return true;
+  }
+}
+
 export interface AttackParams {
   entity: string;
 }
@@ -58,8 +105,12 @@ export interface AttackParams {
 export async function attack(bot: Bot, { entity }: AttackParams): Promise<SkillResult> {
   if (!entity) return { ok: false, message: "entity is required" };
 
-  const target = findEntityByName(bot, entity);
-  if (!target) return { ok: false, message: `entity "${entity}" not visible to the bot` };
+  const target = findEntityByName(bot, entity, true);
+  if (!target) {
+    return findEntityByName(bot, entity)
+      ? { ok: false, message: `the only ${entity} around is somebody's (it has a name, is leashed or in a boat) or a baby, so I left it alone. If a player really means that one, pass its own name.` }
+      : { ok: false, message: `entity "${entity}" not visible to the bot` };
+  }
 
   const state = getBotState(bot.username);
   state?.cancellation.begin();
@@ -255,7 +306,8 @@ function weaponRank(name: string): number {
   return tierScore * 2 + (isSword ? 1 : 0);
 }
 
-function findEntityByName(bot: Bot, name: string): Entity | null {
+/** `sparePets`: a kind ("cow") never resolves to somebody's named / leashed / young animal; its own name ("Bessie") does. */
+export function findEntityByName(bot: Bot, name: string, sparePets = false): Entity | null {
   const player = bot.players[name];
   if (player?.entity) return player.entity;
 
@@ -265,7 +317,9 @@ function findEntityByName(bot: Bot, name: string): Entity | null {
   for (const id of Object.keys(bot.entities)) {
     const entity = bot.entities[id];
     if (!entity || entity.id === bot.entity.id) continue;
-    if (entity.name?.toLowerCase() !== lower && entity.username?.toLowerCase() !== lower) continue;
+    const byOwnName = customName(bot, entity)?.toLowerCase() === lower;
+    if (!byOwnName && entity.name?.toLowerCase() !== lower && entity.username?.toLowerCase() !== lower) continue;
+    if (sparePets && !byOwnName && entity.type !== "player" && !(entity.kind ?? "").toLowerCase().includes("hostile") && isKept(bot, entity)) continue;
     const d = me.distanceTo(entity.position);
     if (!best || d < best.dist) best = { entity, dist: d };
   }

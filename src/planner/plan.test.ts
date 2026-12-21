@@ -385,6 +385,18 @@ describe("sources and edge cases", () => {
     expect(p.unresolved[0]).toMatchObject({ item: "beef", count: 2 });
   });
 
+  it("farm animals in view are hunted, and the meat cooked", () => {
+    const view = { ...mkView({ near: { oak_log: 5, stone: 5 } }), nearbyMobs: { cow: { count: 2, nearest: 20 }, mooshroom: { count: 1, nearest: 9 } } };
+    const p = plan([g("cooked_beef", 2)], view);
+    expect(p.unresolved).toEqual([]);
+    expect(p.steps.find((s) => s.op === "hunt")).toEqual({ op: "hunt", item: "beef", count: 2, mobs: ["mooshroom", "cow"] });
+    expect(p.steps.at(-1)).toMatchObject({ op: "smelt", input: "beef", count: 2 });
+    expect(p.rawNeeds.beef).toBe(2);
+    // held meat is used first
+    expect(plan([g("beef", 2)], { ...view, inventory: { beef: 1 } }).steps).toMatchObject([{ op: "hunt", count: 1 }]);
+    expect(plan([g("beef", 2)], mkView()).unresolved[0]!.reason).toMatch(/^no_source: .*hunting cow/);
+  });
+
   it("creative mode: empty plan for the executor", () => {
     const p = plan([g("diamond", 64)], mkView({ gameMode: "creative" }));
     expect(p).toMatchObject({ steps: [], unresolved: [], summary: "creative: use getItems" });

@@ -110,6 +110,7 @@ export function planSeconds(book: RecipeBook, view: WorldView, steps: readonly S
         t += STEP_S;
         break;
       case "smelt":
+      case "hunt":
       case "withdraw":
         t += OTHER_STEP_S;
         break;

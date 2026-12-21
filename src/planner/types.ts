@@ -32,6 +32,8 @@ export interface WorldView {
   gameMode: "survival" | "creative";
   /** Block types the bot can currently see / recently scanned, with distance to the nearest. */
   nearbyBlocks: Record<string, { count: number; nearest: number }>;
+  /** Farm animals in view that may be hunted (skills/hunting.ts rules applied), by mob name. */
+  nearbyMobs?: Record<string, { count: number; nearest: number }>;
   /** Placed stations reachable without a long trip (≤32 blocks). */
   stations: { crafting_table: boolean; furnace: boolean };
   /** Known container contents from world memory (chests the bot has opened). */
@@ -66,6 +68,8 @@ export type Step =
       tool: string | null;
       searchHint?: { kind: "surface" | "underground"; yRange?: [number, number] };
     }
+  /** Hunt `mobs` until the inventory gained `count` of `item`. */
+  | { op: "hunt"; item: string; count: number; mobs: string[] }
   /** Craft until holding `count` more of `item` (`crafts` = number of recipe executions). */
   | { op: "craft"; item: string; count: number; crafts: number; table: boolean }
   /** Smelt `count` of `input` into `output` using `fuel` (fuelCount units of it). */

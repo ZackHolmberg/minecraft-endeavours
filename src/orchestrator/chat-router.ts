@@ -334,6 +334,14 @@ export function noteBotRepliedTo(botUsername: string, playerName: string): void 
   recentReplies.set(key, { at: Date.now() });
 }
 
+/** Epoch ms of the last exchange with any player: they addressed the bot, or it spoke to them. 0 when there was none lately. */
+export function lastExchangeAt(botUsername: string): number {
+  let at = lastAddressed.get(botUsername)?.at ?? 0;
+  const prefix = questionKey(botUsername, "");
+  for (const [key, r] of recentReplies) if (key.startsWith(prefix)) at = Math.max(at, r.at);
+  return at;
+}
+
 export function hasRecentReply(botUsername: string, playerName: string): boolean {
   const entry = recentReplies.get(questionKey(botUsername, playerName));
   if (!entry) return false;

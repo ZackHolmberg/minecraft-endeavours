@@ -7,7 +7,7 @@ import { clip, recordEvent, summarizeArgs } from "../observability/telemetry.js"
 import { getBotState } from "../state/index.js";
 import { awaitReflexIdle } from "./auto-behaviors.js";
 import { isFlying, land } from "./flight.js";
-import { resetMovementsToBase, type BotWithPathfinder } from "./pathfinder-config.js";
+import { resetMovementsToBase, stopWalking, type BotWithPathfinder } from "./pathfinder-config.js";
 import type { SkillResult } from "./types.js";
 
 /**
@@ -125,7 +125,7 @@ export async function runSkill<P, R extends SkillResult>(
           // Ask the skill to wind down and halt movement; the original
           // promise is abandoned (it can't be force-cancelled).
           state?.cancellation.request("watchdog");
-          (bot as Bot & { pathfinder?: { stop(): void } }).pathfinder?.stop();
+          stopWalking(bot);
           // The abandoned skill may be inside a digging-Movements scope; its
           // `finally` would otherwise restore (or fail to restore) it later,
           // under whatever skill runs next. Put the no-dig policy back now.

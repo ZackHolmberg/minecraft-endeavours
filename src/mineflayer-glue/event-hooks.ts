@@ -31,6 +31,7 @@ import {
 import { rememberSeenContainers } from "../skills/containers.js";
 import { isFlying, stopFlyingNow } from "../skills/flight.js";
 import { currentGameMode, type GameMode } from "../skills/game-mode.js";
+import { stopWalking } from "../skills/pathfinder-config.js";
 import type { BotState } from "../state/index.js";
 import { watchTeleports } from "./teleport.js";
 
@@ -203,6 +204,7 @@ export function attachBotEventHooks(
     );
     // Retry armor upgrades picked up while a skill was busy.
     maybeEquipArmor(bot, state);
+    maybeAutoEat(bot, state); // "health" only fires on a change: a hungry bot that was just given food would sit on it
   }, UTILITY_SCAN_INTERVAL_MS);
 
   // Player-like reflexes (see skills/auto-behaviors.ts). All of them bail
@@ -279,7 +281,7 @@ export function attachBotEventHooks(
     // Abort whatever was running — a mid-path goal or attack loop after
     // respawn would walk the bot somewhere nonsensical.
     state.cancellation.request("death");
-    (bot as Bot & { pathfinder?: { stop(): void } }).pathfinder?.stop();
+    stopWalking(bot);
     deathFlush = setTimeout(flushDeath, DEATH_MESSAGE_WINDOW_MS);
   });
   bot.on("messagestr", (message) => {

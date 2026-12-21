@@ -13,7 +13,7 @@ import type { PocketPlan } from "./pocket.js";
 
 export type JobStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
 
-export type JobKind = "achieve" | "build" | "follow" | "find";
+export type JobKind = "achieve" | "build" | "follow" | "find" | "chore";
 
 /** What a `build` job was asked for (slice 3). `anchor` is the resolved "here" (requester, else bot). */
 export interface BuildSpec {
@@ -32,6 +32,8 @@ export interface FollowState {
   /** The followed player's exact username. */
   player: string;
   dist: number;
+  /** Where they were last seen when the follow starts with them out of view (the search begins there). */
+  lastSeen?: Vec3;
 }
 
 /** What a `find` job should do once it has located the block. */
@@ -132,6 +134,8 @@ export interface Job {
   follow?: FollowState;
   /** Set when kind is "find". */
   find?: FindState;
+  /** Set on a role chore (src/role): something the bot does on its own initiative. No event for the model, not persisted. */
+  chore?: { label: string };
   /** Set when the job failed at the hand-over to the player (not at gathering): not a goal-keyed failure for the ledger. */
   handoverFailed?: boolean;
   /** Scaffold blocks placed by a builder and not yet confirmed removed (survives stop/crash/restart; reclaimed by the next build or at boot). */

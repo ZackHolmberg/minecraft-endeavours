@@ -347,6 +347,7 @@ function isNotable(e: TelemetryEvent): boolean {
       return e.reflex !== "look";
     case "skill":
       return !e.ok;
+    case "role_chore": // one a minute or so: would crowd out the rest
     case "chat_in":
     case "chat_out":
       return false;

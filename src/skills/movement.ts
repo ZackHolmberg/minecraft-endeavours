@@ -9,7 +9,7 @@ import { isCreative } from "./game-mode.js";
 import { resolveBlock } from "./item-naming.js";
 import { liveLookAt, skyAbove } from "./look.js";
 import { MAX_THINK_TIMEOUT_MS, navigate } from "./navigation.js";
-import { ensureMovements, type BotWithPathfinder } from "./pathfinder-config.js";
+import { ensureMovements, stopWalking, type BotWithPathfinder } from "./pathfinder-config.js";
 import { estimateSurfaceY, formatRoute, GoalOpenSky, planPath, routeLegs, summarizeRoute } from "./route.js";
 import type { GoToTarget, SkillResult } from "./types.js";
 
@@ -132,8 +132,7 @@ async function hoverAt(bot: Bot, destination: Vec3, reach: number, label: string
 export async function stop(bot: Bot): Promise<SkillResult> {
   const state = getBotState(bot.username);
   state?.cancellation.request();
-  const pBot = bot as BotWithPathfinder;
-  pBot.pathfinder?.stop();
+  stopWalking(bot);
   return { ok: true, message: "stopped" };
 }
 

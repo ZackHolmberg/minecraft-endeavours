@@ -103,6 +103,8 @@ export interface FollowTrackerOpts {
   leftGraceMs?: number;
   stuckMs?: number;
   debounceMs?: number;
+  /** Last known position from before the follow began (the player is out of view at the start). */
+  lastSeen?: P3;
 }
 
 export class FollowTracker {
@@ -128,6 +130,7 @@ export class FollowTracker {
     this.leftGraceMs = opts.leftGraceMs ?? FOLLOW_LEFT_GRACE_MS;
     this.stuckMs = opts.stuckMs ?? FOLLOW_STUCK_MS;
     this.debounceMs = opts.debounceMs ?? FOLLOW_LOST_DEBOUNCE_MS;
+    if (opts.lastSeen) this.lastSeen = { ...opts.lastSeen };
   }
 
   /** True while the player is out of view (after the debounce). */

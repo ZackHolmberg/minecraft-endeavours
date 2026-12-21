@@ -5,6 +5,7 @@ import type { ExecuteStep, StepRunContext } from "../runner.js";
 import type { StepResult } from "../types.js";
 import { craftStep } from "./craft.js";
 import { gatherStep } from "./gather.js";
+import { huntStep } from "./hunt.js";
 import { placeStationStep } from "./place-station.js";
 import { smeltStep } from "./smelt.js";
 import { withdrawStep } from "./withdraw.js";
@@ -15,6 +16,8 @@ export function createStepExecutor(bot: Bot): ExecuteStep {
     switch (step.op) {
       case "gather":
         return gatherStep(env, step);
+      case "hunt":
+        return huntStep(env, step);
       case "craft":
         return craftStep(env, step);
       case "smelt":

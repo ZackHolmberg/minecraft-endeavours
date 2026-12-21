@@ -120,6 +120,11 @@ export async function eat(bot: Bot, { item }: EatParams = {}): Promise<SkillResu
   };
 }
 
+/** Anything on the list worth eating (rotten flesh doesn't count as having food). */
+export function isFood(item: string): boolean {
+  return item !== "rotten_flesh" && FOOD_PREFERENCE.includes(item);
+}
+
 /**
  * Best food in inventory per FOOD_PREFERENCE. `allowRottenFlesh: false` is
  * used by the auto-eat reflex — it only falls back to rotten flesh when
