@@ -52,7 +52,7 @@
  * more quota per ARCHITECTURE.md "Resilience".
  */
 
-import { coalesceMessages, expectsReply, isDirectAddress, isStatusQuestion, isSyntheticMessage, silentNudgeText } from "../coalesce.js";
+import { coalesceMessages, expectsReply, isDirectAddress, isSyntheticMessage, silentNudgeText } from "../coalesce.js";
 import {
   query,
   startup,
@@ -85,10 +85,11 @@ import {
   ALLOWED_TOOL_NAMES,
   MCP_SERVER_NAME,
   allowedToolNamesFor,
-  buildSideReplyServer,
   buildSkillsServer,
   buildSkillsServerFor,
+  inFlightTool,
   resetFailureGuard,
+  type ToolGate,
 } from "../skill-tools.js";
 import { getJobRunner } from "../../jobs/registry.js";
 import { buildSystemPrompt } from "../system-prompt.js";
@@ -97,6 +98,16 @@ import { sdkIsolation } from "./sdk-isolation.js";
 import { WarmSlot } from "./warm-slot.js";
 import { summarizeInit, type InitLike } from "./init-summary.js";
 import { MAX_TURNS_PER_EVENT } from "../limits.js";
+import {
+  MID_ACTION_MIN_TOOL_MS,
+  buildMidActionServer,
+  midActionMessage,
+  midActionNote,
+  midActionSpecs,
+  midActionSystemPrompt,
+  resolveMidAction,
+  type MidActionDecision,
+} from "../mid-action.js";
 import { beginQuickAckTask, endQuickAckTask } from "../quick-ack.js";
 import type {
   AgentBackend,
@@ -129,12 +140,10 @@ const MAX_LABEL_CHARS = 120;
 // per_task: pause after a task (or connecting) before warming the next session, so the spawn doesn't land on top of it.
 const WARM_DELAY_MS = 250;
 const WARM_INIT_TIMEOUT_MS = 15_000;
-// Mid-task side reply (see runSideReply): hard cap before falling back to the normal queue.
-const SIDE_REPLY_TIMEOUT_MS = 15_000;
-const SIDE_REPLY_NOTE =
-  "[quick question while your task is still running — answer it now] The task in the context above keeps running by itself and you can't see its result yet. " +
-  "Reply with ONE short say (or whisper, if they whispered you) saying what you're doing and how far along, using only the \"Right now\" and job lines and your inventory. " +
-  "Don't promise or start anything; no tool except say/whisper works this turn.";
+// Mid-action session (see runMidAction): hard cap before the message falls back to the normal queue.
+const MID_ACTION_TIMEOUT_MS = 15_000;
+/** How often waiting messages are checked against the tool in flight while a task runs. */
+const MID_ACTION_POLL_MS = 250;
 // When per-event turn count crosses this fraction of the cap, the loop emits
 // a one-shot warn line so we notice approaching termination before the SDK
 // kills the turn silently.
@@ -249,10 +258,12 @@ export interface ClaudeBackendOptions {
   sessionMode?: SessionMode;
 }
 
-/** Telemetry-only: when a queued message arrived and which chat routed it. */
+/** When a queued message arrived, which chat routed it, and what a mid-action session made of it. */
 interface PendingMeta {
   at: number;
   chat: RoutedChatMeta | null;
+  /** A mid-action session has looked at it (once is enough): what it decided, if anything, and what it told the player. */
+  seen?: { decision: MidActionDecision | null; running: string; said: string[] };
 }
 
 /** Telemetry-only: one queued/running event, FIFO-aligned with `eventLabels`. */
@@ -276,16 +287,26 @@ interface TaskEndInfo {
   usage: TurnUsage | null;
 }
 
+/** A pre-warmed process and the gate its tools were built with. */
+interface WarmSession {
+  warm: WarmQuery;
+  gate: ToolGate;
+  close(): void;
+}
+
 /** One SDK `query()` plus the input queue feeding it. */
 interface ActiveSession {
   query: Query;
+  /** Closed with the session, so a dying process can't act any more. */
+  gate: ToolGate;
   input: UserMessageQueue;
   /** A `result` arrived for this session's (per_task) message. */
   resulted: boolean;
   /** We closed it on purpose (task done, player stop, or shutdown). */
   closedByUs: boolean;
-  /** Closed because a player said stop. */
+  /** Closed because a player said stop, or for a message that couldn't wait (`superseded`). */
   interrupted: boolean;
+  superseded?: boolean;
   /** The task answers a direct address (name mention, whisper, @all, an answer to our question) or a job event: silence is a bug. */
   direct?: boolean;
   /** The player messages this task answers (formatted), for the silent-turn nudge. */
@@ -314,7 +335,7 @@ export class ClaudeBackend implements AgentBackend {
   private startAborted = false;
   /** per_task mode: messages waiting for the next task. */
   private pending: string[] = [];
-  /** Telemetry-only, index-aligned with `pending`. */
+  /** Index-aligned with `pending`. */
   private pendingMeta: PendingMeta[] = [];
   /** Telemetry-only, index-aligned with `eventLabels`. */
   private telemetryTasks: TelemetryTask[] = [];
@@ -328,10 +349,11 @@ export class ClaudeBackend implements AgentBackend {
   private eventLabels: string[] = [];
   private stopped = false;
   /** per_task standalone bot: the pre-warmed session for the next task. Disable with BOT_NO_WARM=1. */
-  private readonly warm: WarmSlot<WarmQuery> | null;
+  private readonly warm: WarmSlot<WarmSession> | null;
   private warmTimer: NodeJS.Timeout | undefined;
-  /** A mid-task side reply is running (at most one). */
-  private sideReplyBusy = false;
+  /** The running mid-action session (at most one). No task starts while it decides about a queued message. */
+  private midAction: { abort: () => void } | null = null;
+  private midActionTimer: NodeJS.Timeout | undefined;
 
   private sessionUsage: SessionUsage = {
     input_tokens: 0,
@@ -370,7 +392,11 @@ export class ClaudeBackend implements AgentBackend {
     console.log(`[${opts.bot.username}] claude backend session mode: ${this.mode}`);
     this.warm =
       this.mode === "per_task" && opts.systemPrompt === undefined && process.env.BOT_NO_WARM !== "1"
-        ? new WarmSlot(() => startup({ options: this.sessionOptions(), initializeTimeoutMs: WARM_INIT_TIMEOUT_MS }), {
+        ? new WarmSlot(async () => {
+            const gate: ToolGate = { open: true };
+            const warm = await startup({ options: this.sessionOptions(gate), initializeTimeoutMs: WARM_INIT_TIMEOUT_MS });
+            return { warm, gate, close: () => warm.close() };
+          }, {
             onError: (err) =>
               console.warn(`[${opts.bot.username}] session warm-up failed (next task starts cold):`, err instanceof Error ? err.message : err),
           })
@@ -399,9 +425,9 @@ export class ClaudeBackend implements AgentBackend {
    * Options for one SDK session, cold or pre-warmed. The MCP server is rebuilt per session — an MCP
    * server instance binds to one transport, and it's cheap (in-process).
    */
-  private sessionOptions(): Options {
+  private sessionOptions(gate: ToolGate): Options {
     const { bot, botConfig, systemPrompt, specs, modelHint } = this.opts;
-    const skillsServer = specs ? buildSkillsServerFor(bot, specs) : buildSkillsServer(bot);
+    const skillsServer = specs ? buildSkillsServerFor(bot, specs, gate) : buildSkillsServer(bot, gate);
     const allowedTools = specs ? allowedToolNamesFor(specs) : [...ALLOWED_TOOL_NAMES];
     const hint = modelHint ?? botConfig.model_hint;
     return {
@@ -430,21 +456,24 @@ export class ClaudeBackend implements AgentBackend {
   }
 
   /** Start one SDK session, on the pre-warmed process when there is one. */
-  private openSession(warm: WarmQuery | null = null): ActiveSession {
+  private openSession(warm: WarmSession | null = null): ActiveSession {
     const input = new UserMessageQueue();
+    let gate: ToolGate = { open: true };
     let q: Query | null = null;
     if (warm) {
       try {
-        q = warm.query(input);
+        q = warm.warm.query(input);
+        gate = warm.gate;
       } catch (err) {
         console.warn(`[${this.opts.bot.username}] warm session unusable, starting cold:`, err instanceof Error ? err.message : err);
       }
     }
     const isWarm = q !== null;
-    q ??= query({ prompt: input, options: this.sessionOptions() });
+    q ??= query({ prompt: input, options: this.sessionOptions(gate) });
 
     const active: ActiveSession = {
       query: q,
+      gate,
       input,
       resulted: false,
       closedByUs: false,
@@ -460,6 +489,7 @@ export class ClaudeBackend implements AgentBackend {
     const { bot } = this.opts;
     try {
       for await (const msg of active.query) {
+        if (!active.gate.open) continue; // closed: the next task may be running, these are no longer ours to book
         try {
           this.handleMessage(msg, active);
         } catch (err) {
@@ -508,7 +538,7 @@ export class ClaudeBackend implements AgentBackend {
       console.log(`[${this.opts.bot.username}] event complete after ${this.turnsThisEvent} turn(s) — ended after say (no result message)`);
       this.finishEvent("finished", { outcome: "finished", subtype: "ended_after_say", numTurns: null, usage: null });
     } else if (!active.resulted && !this.stopped) {
-      const status = active.interrupted ? "stopped by player" : "ended unexpectedly";
+      const status = active.superseded ? "dropped halfway for a newer message" : active.interrupted ? "stopped by player" : "ended unexpectedly";
       if (!active.interrupted) {
         this.lastTurnError = { subtype: "session_ended_without_result", at: Date.now() };
       }
@@ -517,13 +547,25 @@ export class ClaudeBackend implements AgentBackend {
       );
       this.finishEvent(status, {
         outcome: active.interrupted ? "stopped" : "failed",
-        subtype: active.interrupted ? "closed_by_player_stop" : "session_ended_without_result",
+        subtype: active.superseded ? "superseded_mid_action" : active.interrupted ? "closed_by_player_stop" : "session_ended_without_result",
         numTurns: null,
         usage: null,
       });
     }
     void this.maybeStartTask();
     if (!this.isBusy()) this.warmSoon();
+  }
+
+  /**
+   * per_task: close a task's session and move on at once. The SDK's stream only ends when its process has exited
+   * (~2 s after close), which the next task needn't wait for; the late onSessionEnded from the stream is a no-op.
+   */
+  private closeTask(active: ActiveSession): void {
+    active.closedByUs = true;
+    active.gate.open = false;
+    active.input.close();
+    active.query.close();
+    this.onSessionEnded(active);
   }
 
   /** Per-event bookkeeping shared by every way an event can end. */
@@ -718,9 +760,7 @@ export class ClaudeBackend implements AgentBackend {
         }
         if (this.mode === "per_task") {
           // Task done: tear the session down; onSessionEnded starts the next one.
-          active.closedByUs = true;
-          active.input.close();
-          active.query.close();
+          this.closeTask(active);
         }
         return;
       }
@@ -782,7 +822,7 @@ export class ClaudeBackend implements AgentBackend {
 
   /** True while an event is running (or, per_task, about to start). */
   isBusy(): boolean {
-    if (this.mode === "per_task") return this.task !== null || this.taskStarting;
+    if (this.mode === "per_task") return this.task !== null || this.taskStarting || this.midAction !== null;
     return this.eventsInFlight > 0;
   }
 
@@ -797,7 +837,11 @@ export class ClaudeBackend implements AgentBackend {
   async interruptCurrentEvent(): Promise<boolean> {
     if (this.stopped) return false;
     if (this.mode === "per_task") {
+      // Stop beats whatever was being decided; that message stays queued and is read together with the stop.
+      const deciding = this.midAction;
+      deciding?.abort();
       const active = this.task;
+      if (!active && deciding) return true;
       if (!active) {
         // Mid-start (waiting for the old tool / building context): the batch
         // is already spliced out of `pending`, so without this the stop would
@@ -809,9 +853,7 @@ export class ClaudeBackend implements AgentBackend {
         return false;
       }
       active.interrupted = true;
-      active.closedByUs = true;
-      active.input.close();
-      active.query.close();
+      this.closeTask(active);
       console.log(`[${this.opts.bot.username}] closed in-flight task session (player stop)`);
       return true;
     }
@@ -914,15 +956,10 @@ export class ClaudeBackend implements AgentBackend {
   pushUserMessage(content: string): void {
     if (this.stopped) return;
     if (this.mode === "per_task") {
-      if (this.shouldSideReply(content)) {
-        // Answered by a separate one-turn session; deliberately NOT queued, so it is neither a task nor coalesced.
-        takeRoutedChat(this.opts.bot.username);
-        void this.runSideReply(content);
-        return;
-      }
       this.pending.push(content);
       this.pendingMeta.push({ at: Date.now(), chat: takeRoutedChat(this.opts.bot.username) });
       void this.maybeStartTask();
+      this.watchMidAction();
       return;
     }
     const meta: PendingMeta = { at: Date.now(), chat: takeRoutedChat(this.opts.bot.username) };
@@ -940,98 +977,218 @@ export class ClaudeBackend implements AgentBackend {
     });
   }
 
-  /**
-   * Mid-task responsiveness. In per_task mode a message that arrives while the task's session is blocked on a
-   * long tool call (a 30 s mineBlock) would wait for the whole task before anyone looks at it. A directly
-   * addressed status question ("how's it going?") is instead answered right away by `runSideReply`.
-   * Eligible only when: this is the standalone Haiku bot (not the hybrid planner), a task session is live,
-   * a skill is in flight, the message is a question about progress (not a request), and no side reply is running.
-   */
-  private shouldSideReply(content: string): boolean {
-    if (this.stopped || this.sideReplyBusy || this.opts.systemPrompt !== undefined) return false;
-    if (!this.task || this.task.resulted || this.cooldown.isActive()) return false;
-    if (!getBotState(this.opts.bot.username)?.currentTool.current()) return false;
-    return isDirectAddress(content) && isStatusQuestion(content);
+  // ── Mid-action messages (mid-action.ts) ──────────────────────────────────
+
+  private midActionEnabled(): boolean {
+    return this.mode === "per_task" && this.opts.systemPrompt === undefined && process.env.BOT_NO_MID_ACTION !== "1";
+  }
+
+  /** Queued player messages no mid-action session has looked at yet. */
+  private unseenChat(): Array<{ content: string; meta: PendingMeta }> {
+    return this.pending
+      .map((content, i) => ({ content, meta: this.pendingMeta[i]! }))
+      .filter(({ content, meta }) => meta !== undefined && !meta.seen && !isSyntheticMessage(content) && !content.startsWith("[orchestrator note"));
   }
 
   /**
-   * One-turn side session answering a status question while the main task's skill keeps running.
-   *  - Same model, same system prompt and (via `buildSideReplyServer`) byte-identical tool definitions as the
-   *    task sessions, so the cached prefix is reused; the user message is the usual context block plus a
-   *    "Right now" section (tool in flight + age) and the live inventory/job progress, and a note asking for one say.
-   *  - Control safety: every tool except say/whisper is a refusing stub, and nothing here touches the
-   *    cancellation flag, the current-tool slot, the task queue or the telemetry task, so the running skill and the
-   *    main session are undisturbed. It is not counted as a task (no task_start/task_end, not coalesced).
-   *  - The say it makes is logged to the conversation file like any other, so the main session's next context sees it.
-   *  - If it fails, times out (15 s) or never said anything, the message falls back to the normal queue.
+   * A message is waiting behind the running task. In per_task mode it would wait for the whole task (a 40 s walk)
+   * before anyone looks at it; instead, once the task is inside a tool call that takes a while, `runMidAction` does.
+   * Polled, because the next long call may only start after the message arrived.
    */
-  private async runSideReply(content: string): Promise<void> {
+  private watchMidAction(): void {
+    if (this.midActionTimer || !this.midActionEnabled() || !this.isBusy()) return;
+    this.midActionTimer = setInterval(() => {
+      const waiting = this.stopped ? [] : this.unseenChat();
+      if (waiting.length === 0 || !this.isBusy()) {
+        clearInterval(this.midActionTimer);
+        this.midActionTimer = undefined;
+        return;
+      }
+      const task = this.task;
+      if (this.midAction || !task || task.resulted || task.closedByUs || task.earlyEnd || this.cooldown.isActive()) return;
+      const tool = inFlightTool(this.opts.bot.username);
+      if (!tool || Date.now() - tool.since < MID_ACTION_MIN_TOOL_MS) return;
+      void this.runMidAction(task, tool, waiting);
+    }, MID_ACTION_POLL_MS);
+    this.midActionTimer.unref?.();
+  }
+
+  /**
+   * One short session that decides about `waiting` while the task's tool keeps running. It has no action tools; the
+   * messages stay in `pending` throughout, and only an answered / ignored one is taken out. While it runs,
+   * `maybeStartTask` holds off, so a task that ends meanwhile can't pick the same message up and answer it twice.
+   * Not a task: no task_start / task_end, and what it says doesn't count as the task's reply.
+   */
+  private async runMidAction(
+    task: ActiveSession,
+    tool: NonNullable<ReturnType<typeof inFlightTool>>,
+    waiting: Array<{ content: string; meta: PendingMeta }>,
+  ): Promise<void> {
     const { bot, botConfig } = this.opts;
     const tag = `[${bot.username}]`;
-    this.sideReplyBusy = true;
     const t0 = Date.now();
-    let said = false;
-    let q: Query | null = null;
-    let timer: NodeJS.Timeout | undefined;
+    const running = this.eventLabels[0] ?? "something";
     const input = new UserMessageQueue();
+    let q: Query | null = null;
+    let aborted = false;
+    let completed = false;
+    let decision: MidActionDecision | null = null;
+    let firstSaidAt: number | null = null;
+    const said: string[] = [];
+    // Ends the wait below at once: the SDK's own stream only ends ~2 s after close, when the process has exited.
+    let endNow!: () => void;
+    const ended = new Promise<null>((resolve) => {
+      endNow = () => resolve(null);
+    });
+    const abort = (): void => {
+      aborted = true;
+      endNow();
+      q?.close();
+    };
+    this.midAction = { abort };
+    // Whatever is decided, a task follows soon: have its session ready.
+    this.warm?.prepare();
+    const timer = setTimeout(endNow, MID_ACTION_TIMEOUT_MS);
+    const last = waiting[waiting.length - 1]!;
+    const whisperTo = /^\[whisper from ([^\]]+)\]/.exec(last.content)?.[1];
+    const early = new EarlyEndTracker();
     try {
-      const context = await this.worldContext({ midTask: true });
-      if (this.stopped) return;
+      const specs: SkillSpec[] = midActionSpecs({
+        reply: async (text) => {
+          const speak = specs.find((s) => s.name === (whisperTo ? "whisper" : "say"))!;
+          const r = await speak.run(bot, whisperTo ? { player: whisperTo, message: text } : { message: text });
+          if (!r.ok) console.warn(`${tag} [mid-action] reply not sent: ${r.message}`);
+        },
+        onSaid: (text) => {
+          firstSaidAt ??= Date.now();
+          said.push(text);
+        },
+        onDecision: (d) => {
+          if (aborted) return;
+          // "now", but the task ended by itself meanwhile: nothing was dropped, it is simply next
+          decision = d === "now" && !this.supersede(task) ? "later" : d;
+          console.log(`${tag} [mid-action] ${decision === "now" ? `dropping ${tool.name} for this message` : "queued for after the current action"}`);
+        },
+        onDone: () => {
+          completed = true;
+          endNow();
+        },
+      });
+      const { server, allowedTools } = buildMidActionServer(bot, specs);
+      const context = await this.worldContext();
+      if (aborted || this.stopped) return;
       const hint = botConfig.model_hint;
       q = query({
         prompt: input,
         options: {
           model: modelIdFor(hint),
           ...(hint === "haiku" ? { thinking: { type: "adaptive" as const }, effort: "low" as const } : {}),
-          systemPrompt: buildSystemPrompt(bot.username),
-          mcpServers: { [MCP_SERVER_NAME]: buildSideReplyServer(bot, () => { said = true; }) },
+          systemPrompt: midActionSystemPrompt(bot.username),
+          mcpServers: { [MCP_SERVER_NAME]: server },
           strictMcpConfig: true,
           ...sdkIsolation(),
           tools: [],
-          allowedTools: [...ALLOWED_TOOL_NAMES],
+          allowedTools,
           permissionMode: "bypassPermissions",
           allowDangerouslySkipPermissions: true,
           persistSession: false,
-          maxTurns: 3,
+          maxTurns: 4,
+          includePartialMessages: true,
         },
       });
-      const session = q;
-      timer = setTimeout(() => session.close(), SIDE_REPLY_TIMEOUT_MS);
-      console.log(`${tag} side reply: answering while ${getBotState(bot.username)?.currentTool.current()?.name ?? "a skill"} runs`);
-      input.push(userMessage(`${context ?? ""}\n\n${content}\n\n${SIDE_REPLY_NOTE}`));
-      for await (const msg of session) {
-        if (msg.type === "system" && msg.subtype === "init") this.logInit(msg as unknown as InitLike, tag);
+      console.log(`${tag} [mid-action] looking at ${waiting.length} message(s) while ${tool.name} runs`);
+      input.push(
+        userMessage(
+          midActionMessage({
+            context,
+            tool,
+            request: running,
+            waiting: this.pending.filter((_, i) => this.pendingMeta[i]?.seen !== undefined),
+            messages: waiting.map((w) => w.content),
+          }),
+        ),
+      );
+      const stream = q[Symbol.asyncIterator]();
+      for (;;) {
+        const next = stream.next();
+        next.catch(() => { /* reported below if we are still waiting for it */ });
+        const got = await Promise.race([next, ended]);
+        if (got === null || got.done) break;
+        const msg = got.value;
+        // A real answer has been said: skip the final text-only call.
+        if (early.feed(msg)) {
+          completed = true;
+          break;
+        }
         if (msg.type === "assistant") {
           for (const block of (msg.message?.content ?? []) as Array<{ type: string; name?: string; input?: unknown }>) {
-            if (block.type === "tool_use") console.log(`${tag} [side] → ${shortToolName(block.name)}(${shortJson(block.input)})`);
+            if (block.type === "tool_use") console.log(`${tag} [mid-action] → ${shortToolName(block.name)}(${shortJson(block.input)})`);
           }
         } else if (msg.type === "result") {
-          const u = usageOf(msg);
-          if (u) {
-            this.sessionUsage.input_tokens += u.input_tokens;
-            this.sessionUsage.output_tokens += u.output_tokens;
-            this.sessionUsage.cache_creation_input_tokens += u.cache_creation_input_tokens;
-            this.sessionUsage.cache_read_input_tokens += u.cache_read_input_tokens;
-            if (u.total_cost_usd !== null && this.sessionUsage.total_cost_usd !== null) this.sessionUsage.total_cost_usd += u.total_cost_usd;
-            console.log(`${tag} side reply done in ${Date.now() - t0}ms — in=${u.input_tokens} out=${u.output_tokens} cache_read=${u.cache_read_input_tokens}${u.total_cost_usd !== null ? ` $${u.total_cost_usd.toFixed(4)}` : ""}`);
-          }
+          completed = msg.subtype === "success";
+          this.addSideUsage(usageOf(msg));
           break;
         }
       }
     } catch (err) {
-      if (!this.stopped) console.warn(`${tag} side reply failed:`, err instanceof Error ? err.message : err);
+      if (!this.stopped && !aborted && !completed) console.warn(`${tag} [mid-action] failed:`, err instanceof Error ? err.message : err);
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       input.close();
-      try { q?.close(); } catch { /* already closed */ }
-      this.sideReplyBusy = false;
+      try { (q as Query | null)?.close(); } catch { /* already closed */ }
+      if (!aborted && !this.stopped) {
+        // Not named and not answering our question: leaving it alone is a valid choice, busy hands and all.
+        const soft = waiting.every((w) => !isDirectAddress(w.content) && w.meta.chat?.route !== "continuation");
+        const outcome = resolveMidAction({ decision, said, completed, soft });
+        for (const w of waiting) {
+          w.meta.seen = { decision: outcome === "later" || outcome === "now" ? outcome : null, running, said };
+          if (outcome === "answered" || outcome === "ignored") this.dropPending(w.meta);
+        }
+        const arrived = Math.min(...waiting.map((w) => w.meta.chat?.at ?? w.meta.at));
+        console.log(`${tag} [mid-action] ${outcome} in ${Date.now() - t0}ms`);
+        recordEvent(bot.username, {
+          kind: "mid_action",
+          outcome,
+          tool: tool.name,
+          replyMs: firstSaidAt !== null ? firstSaidAt - arrived : null,
+          durationMs: Date.now() - t0,
+        });
+      }
+      this.midAction = null;
+      // The task may have ended while we were deciding; it left the queue to us.
+      void this.maybeStartTask();
+      this.watchMidAction();
+      if (!this.isBusy()) this.warmSoon();
     }
-    if (said || this.stopped) return;
-    // Nothing was said: let the normal path handle the message after the task.
-    console.log(`${tag} side reply said nothing; queueing the message normally`);
-    this.pending.push(content);
-    this.pendingMeta.push({ at: Date.now(), chat: null });
-    void this.maybeStartTask();
+  }
+
+  /** Close the running task for a message that can't wait. The next task start waits for its tool to wind down. */
+  private supersede(task: ActiveSession): boolean {
+    if (this.task !== task || task.resulted || task.closedByUs) return false; // it ended by itself
+    task.interrupted = true;
+    task.superseded = true;
+    // Stop the body right away. Not while a job runs: then the flag belongs to the job, which nobody asked to drop.
+    const state = getBotState(this.opts.bot.username);
+    if (state?.currentTool.current() && !getJobRunner(this.opts.bot.username)?.isRunning()) state.cancellation.request();
+    this.closeTask(task);
+    return true;
+  }
+
+  private dropPending(meta: PendingMeta): void {
+    const i = this.pendingMeta.indexOf(meta);
+    if (i < 0) return;
+    this.pending.splice(i, 1);
+    this.pendingMeta.splice(i, 1);
+  }
+
+  /** Tokens spent outside a task still count toward the session's usage. */
+  private addSideUsage(u: TurnUsage | null): void {
+    if (!u) return;
+    this.sessionUsage.input_tokens += u.input_tokens;
+    this.sessionUsage.output_tokens += u.output_tokens;
+    this.sessionUsage.cache_creation_input_tokens += u.cache_creation_input_tokens;
+    this.sessionUsage.cache_read_input_tokens += u.cache_read_input_tokens;
+    if (u.total_cost_usd !== null && this.sessionUsage.total_cost_usd !== null) this.sessionUsage.total_cost_usd += u.total_cost_usd;
   }
 
   private injectsContext(): boolean {
@@ -1045,7 +1202,7 @@ export class ClaudeBackend implements AgentBackend {
    */
   private async maybeStartTask(): Promise<void> {
     if (this.mode !== "per_task" || this.stopped) return;
-    if (this.task || this.taskStarting || this.pending.length === 0) return;
+    if (this.task || this.taskStarting || this.midAction || this.pending.length === 0) return;
     if (this.cooldown.isActive()) {
       console.log(
         `[${this.opts.bot.username}] cooldown active; dropping ${this.pending.length} queued message(s)`,
@@ -1057,11 +1214,14 @@ export class ClaudeBackend implements AgentBackend {
     this.taskStarting = true;
     this.startAborted = false;
     let aborted = false;
-    let warm: WarmQuery | null = null;
+    let warm: WarmSession | null = null;
     try {
       await this.waitForToolIdle();
-      const batch = this.pending.splice(0);
       const metas = this.pendingMeta.splice(0);
+      const batch = this.pending.splice(0).map((m, i) => {
+        const seen = metas[i]?.seen;
+        return seen?.decision ? `${m}\n${midActionNote(seen.decision, seen.running, seen.said)}` : m;
+      });
       const ctxStart = Date.now();
       const injected = this.injectsContext();
       const context = injected ? await this.worldContext() : null;
@@ -1086,10 +1246,13 @@ export class ClaudeBackend implements AgentBackend {
       warm = null; // the session owns it now
       this.eventLabels.push(labelFor(batch));
       this.queueTelemetryTask(batch, metas, ctxMs, context, injected);
-      beginQuickAckTask(this.opts.bot.username, [...metas].reverse().find((m) => m.chat !== null)?.chat ?? null);
+      // Told "sure, right after this" / "ok, switching" already: no second ack, and silence afterwards isn't a bug.
+      const answered = metas.length > 0 && metas.every((m) => (m.seen?.said.length ?? 0) > 0);
+      beginQuickAckTask(this.opts.bot.username, answered ? null : [...metas].reverse().find((m) => m.chat !== null)?.chat ?? null);
       const partner = getCurrentConversationPartner(this.opts.bot.username);
       active.direct =
-        batch.some(isDirectAddress) || metas.some((m) => expectsReply(m.chat?.route, m.chat?.player, partner));
+        !answered &&
+        (batch.some(isDirectAddress) || metas.some((m) => expectsReply(m.chat?.route, m.chat?.player, partner)));
       active.batch = batch;
       // Orchestrator-only tasks (nudge / job report) must not restate what was just said (see chat.ts).
       setNearDuplicateGuard(
@@ -1135,12 +1298,12 @@ export class ClaudeBackend implements AgentBackend {
   }
 
   /** Fresh deterministic world snapshot, or null if it fails / takes too long. */
-  private async worldContext(opts: { midTask?: boolean } = {}): Promise<string | null> {
+  private async worldContext(): Promise<string | null> {
     const { bot } = this.opts;
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        buildAgentContext(bot, opts),
+        buildAgentContext(bot),
         new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), CONTEXT_TIMEOUT_MS);
         }),
@@ -1321,6 +1484,9 @@ export class ClaudeBackend implements AgentBackend {
     if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.warmTimer);
+    clearInterval(this.midActionTimer);
+    this.midActionTimer = undefined;
+    this.midAction?.abort();
     this.warm?.close();
     // In-flight events won't reach finishEvent once stopped; close their telemetry.
     while (this.telemetryTasks.length > 0) {

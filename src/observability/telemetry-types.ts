@@ -71,6 +71,16 @@ export type TelemetryEvent =
       costUsd: number | null;
     })
   | (TelemetryBase & {
+      kind: "mid_action"; // a player spoke during a long tool call; a second session decided what to do about it
+      /** later | now | answered | ignored | unresolved */
+      outcome: string;
+      /** The tool that was running. */
+      tool: string;
+      /** Ms from the message arriving to the first words back; null when nothing was said. */
+      replyMs: number | null;
+      durationMs: number;
+    })
+  | (TelemetryBase & {
       kind: "guard_refusal"; // repeat-failure guard refused an identical call
       tool: string;
       args: string;

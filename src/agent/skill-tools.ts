@@ -160,11 +160,36 @@ async function withJobAutoCancel(
     : { ...result, message: `(your running job "${goals}" was cancelled because you started something else) ${result.message}` };
 }
 
+/** A tool call of the bot's task session that hasn't returned yet (jobs and mid-action sessions aren't in here). */
+export interface InFlightTool {
+  name: string;
+  /** Short args summary. */
+  args: string;
+  since: number;
+}
+
+const inFlight = new Map<string, InFlightTool>();
+
+/** What the task session is blocked on right now, if anything. Includes read-only tools (planRoute), unlike currentTool. */
+export function inFlightTool(botUsername: string): InFlightTool | null {
+  return inFlight.get(botUsername) ?? null;
+}
+
+async function trackInFlight(spec: SkillSpec, bot: Bot, args: unknown, run: () => Promise<SkillResult>): Promise<SkillResult> {
+  if (spec.name === "say" || spec.name === "whisper") return run();
+  const mine: InFlightTool = { name: spec.name, args: summarizeArgs(args), since: Date.now() };
+  inFlight.set(bot.username, mine);
+  try {
+    return await run();
+  } finally {
+    // an abandoned call of a closed session can end after the next one began
+    if (inFlight.get(bot.username) === mine) inFlight.delete(bot.username);
+  }
+}
+
 function wrapSpec(spec: SkillSpec, sideReply = false): SkillSpec {
-  return {
-    ...spec,
-    run: (bot, args) => withJobAutoCancel(spec, bot, () => runWrapped(spec, bot, args, sideReply)),
-  };
+  const run = (bot: Bot, args: unknown) => withJobAutoCancel(spec, bot, () => runWrapped(spec, bot, args, sideReply));
+  return { ...spec, run: sideReply ? run : (bot, args) => trackInFlight(spec, bot, args, () => run(bot, args)) };
 }
 
 async function runWrapped(spec: SkillSpec, bot: Bot, args: unknown, sideReply = false): Promise<SkillResult> {
@@ -176,7 +201,7 @@ async function runWrapped(spec: SkillSpec, bot: Bot, args: unknown, sideReply = 
     }
     const result = await spec.run(bot, args);
     if (result.ok) {
-      // A side reply answers a different message than the main task; it must not count as the task's reply
+      // A mid-action session answers a different message than the main task; it must not count as the task's reply
       // (that would suppress the silent-turn nudge if the main task then ends mute).
       if (!sideReply) markReply(bot.username);
       const target =
@@ -216,52 +241,53 @@ export function allowedToolNamesFor(specs: SkillSpec[]): string[] {
   return specs.map((s) => `mcp__${MCP_SERVER_NAME}__${s.name}`);
 }
 
+/**
+ * One session's right to use its tools. Revoked when the session is closed: its process lives on for a moment (~2 s)
+ * and could still ask for another action while the next task already drives the bot.
+ */
+export interface ToolGate {
+  open: boolean;
+}
+
+function gated(spec: SkillSpec, gate: ToolGate | undefined): SkillSpec {
+  if (!gate) return spec;
+  return {
+    ...spec,
+    run: async (bot, args) => (gate.open ? spec.run(bot, args) : { ok: false, message: "this task is over; end your turn" }),
+  };
+}
+
 /** Build the per-bot MCP server exposing an arbitrary spec subset. */
 export function buildSkillsServerFor(
   bot: Bot,
   specs: SkillSpec[],
+  gate?: ToolGate,
 ): McpSdkServerConfigWithInstance {
-  return toClaudeMcpServer(MCP_SERVER_NAME, bot, specs.map((sp) => wrapSpec(sp)));
+  return toClaudeMcpServer(MCP_SERVER_NAME, bot, specs.map((sp) => gated(wrapSpec(sp), gate)));
 }
 
 // Defaults: the full Claude surface (all 36), preserving today's behavior.
 export const ALLOWED_TOOL_NAMES: readonly string[] = allowedToolNamesFor(CLAUDE_SPECS);
 
-export function buildSkillsServer(bot: Bot): McpSdkServerConfigWithInstance {
-  return buildSkillsServerFor(bot, CLAUDE_SPECS);
+export function buildSkillsServer(bot: Bot, gate?: ToolGate): McpSdkServerConfigWithInstance {
+  return buildSkillsServerFor(bot, CLAUDE_SPECS, gate);
 }
 
-/** The only tools a mid-task side reply may run. */
-const SIDE_REPLY_TOOLS: ReadonlySet<string> = new Set(["say", "whisper"]);
+/** The real tools a mid-action session gets (mid-action.ts): it may talk and look, never act. */
+const TALK_ONLY_TOOLS: ReadonlySet<string> = new Set(["say", "whisper", "inspect"]);
 
-/**
- * Tool server for the mid-task side reply (`ClaudeBackend.runSideReply`). Same names, descriptions
- * and schemas as the full surface, in the same order — so the tool definitions stay byte-identical
- * and the cached prompt prefix (tools + system prompt) is reused — but every tool except say /
- * whisper is a stub that refuses without touching the bot. A side reply therefore can never start,
- * stop or redirect anything while the real task's skill is running; it can only talk.
- * `onSaid` fires after a successful say / whisper.
- */
-export function buildSideReplyServer(bot: Bot, onSaid: () => void): McpSdkServerConfigWithInstance {
-  const specs = CLAUDE_SPECS.map((spec): SkillSpec => {
-    if (SIDE_REPLY_TOOLS.has(spec.name)) {
-      const wrapped = wrapSpec(spec, true);
-      return {
-        ...wrapped,
-        run: async (b, args) => {
-          const r = await wrapped.run(b, args);
-          if (r.ok) onSaid();
-          return r;
-        },
-      };
-    }
+/** `onSaid` fires with the text after each successful say / whisper. What is said here is not the main task's reply. */
+export function talkOnlySpecs(onSaid: (text: string) => void): SkillSpec[] {
+  return CLAUDE_SPECS.filter((s) => TALK_ONLY_TOOLS.has(s.name)).map((spec) => {
+    const wrapped = wrapSpec(spec, true);
     return {
-      ...spec,
-      run: async () => ({
-        ok: false,
-        message: "not available right now: you are answering a quick question while another task is still running. Only say / whisper work this turn; answer in one short line and stop.",
-      }),
+      ...wrapped,
+      run: async (bot, args) => {
+        const r = await wrapped.run(bot, args);
+        const sent = (r.state as { sent?: string } | undefined)?.sent;
+        if (r.ok && spec.name !== "inspect" && sent) onSaid(sent);
+        return r;
+      },
     };
   });
-  return toClaudeMcpServer(MCP_SERVER_NAME, bot, specs);
 }

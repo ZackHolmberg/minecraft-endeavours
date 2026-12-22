@@ -9,7 +9,7 @@ import { IAlert, IChat, ICheck, IDoor, IHeart, IMap, ISkull, IWifiOff, IZap, ICl
 
 const NOTABLE_KINDS = [
   "task_start", "task_end", "guard_refusal", "skill", "nav", "door", "pillar", "structure_skip",
-  "reflex", "hurt", "death", "connection", "loop_lag", "rate_limit", "role_event",
+  "reflex", "hurt", "death", "connection", "loop_lag", "rate_limit", "role_event", "mid_action",
 ];
 const MAX = 80;
 
@@ -72,6 +72,8 @@ export function describe(e: TelemetryEvent): Described {
       return { icon: <IAlert />, tone: "warn", title: `Recovery: ${e.rung}`, detail: e.detail };
     case "role_chore":
       return { icon: <IBot />, tone: "", title: `On its own: ${e.label}${e.phase === "end" ? ` (${e.outcome ?? "ended"})` : ""}`, detail: e.phase === "end" ? fmtMs(e.durationMs) : undefined };
+    case "mid_action":
+      return { icon: <IChat />, tone: "info", title: "Message mid-action", detail: `${e.outcome} while ${e.tool} ran${e.replyMs !== null ? ` · reply ${fmtMs(e.replyMs)}` : ""}` };
     case "role_event":
       return { icon: <IBot />, tone: "info", title: `Role: ${e.event}`, detail: e.detail };
     case "chat_in":

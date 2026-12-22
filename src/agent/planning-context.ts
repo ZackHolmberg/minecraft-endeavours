@@ -50,18 +50,12 @@ export async function buildPlanningContext(bot: Bot): Promise<string> {
  * Per-task context for the standalone Claude bot: world lines, recent deaths,
  * and the recent conversation (which includes the message(s) being answered).
  */
-export async function buildAgentContext(bot: Bot, opts: { midTask?: boolean } = {}): Promise<string> {
+export async function buildAgentContext(bot: Bot): Promise<string> {
   const [world, convo] = await Promise.all([
     worldLines(bot, true),
     readRecentConversation(bot.username),
   ]);
   const L = [AGENT_CONTEXT_HEADER, ...world];
-  const tool = opts.midTask ? getBotState(bot.username)?.currentTool.current() : null;
-  if (tool) {
-    L.push("");
-    L.push("# Right now (a task of yours is still running; the inventory above is live)");
-    L.push(`running: ${tool.name}${tool.detail ? ` ${tool.detail}` : ""} for ${Math.round((Date.now() - tool.since) / 1000)}s — it has not returned yet`);
-  }
   const role = getRole(bot.username);
   const doing = role?.status();
   if (role && doing) {
