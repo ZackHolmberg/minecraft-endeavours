@@ -3,14 +3,14 @@ import type { Bot } from "mineflayer";
 import type { Entity } from "prismarine-entity";
 
 /** Metadata layouts differ per mob and version, so indices come from the registry. */
-function meta(bot: Bot, e: Entity, key: string, fallback: number): unknown {
+export function entityMeta(bot: Bot, e: Entity, key: string, fallback: number): unknown {
   const keys = (bot.registry?.entitiesByName?.[e.name ?? ""] as { metadataKeys?: string[] } | undefined)?.metadataKeys ?? [];
   const i = keys.indexOf(key);
   return (e.metadata as unknown as unknown[] | undefined)?.[i >= 0 ? i : fallback];
 }
 
 export function customName(bot: Bot, e: Entity): string | null {
-  const raw = meta(bot, e, "custom_name", 2);
+  const raw = entityMeta(bot, e, "custom_name", 2);
   if (raw === undefined || raw === null) return null;
   try {
     return (e as Entity & { getCustomName?: () => { toString(): string } | null }).getCustomName?.()?.toString() ?? "(named)";
@@ -20,5 +20,5 @@ export function customName(bot: Bot, e: Entity): string | null {
 }
 
 export function isKept(bot: Bot, e: Entity): boolean {
-  return customName(bot, e) !== null || meta(bot, e, "baby", 16) === true || Boolean((e as Entity & { vehicle?: unknown }).vehicle);
+  return customName(bot, e) !== null || entityMeta(bot, e, "baby", 16) === true || Boolean((e as Entity & { vehicle?: unknown }).vehicle);
 }

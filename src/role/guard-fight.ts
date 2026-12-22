@@ -7,7 +7,7 @@ import type { ChoreRunContext } from "../jobs/runner.js";
 import type { StepResult } from "../jobs/types.js";
 import { isDarkHours } from "../skills/auto-behaviors.js";
 import { MELEE_DIST, Swinger } from "../skills/combat.js";
-import { customName } from "../skills/kept.js";
+import { customName, entityMeta } from "../skills/kept.js";
 import { ensureMovements, type BotWithPathfinder } from "../skills/pathfinder-config.js";
 import { getBotState } from "../state/index.js";
 import { recordEvent } from "../observability/telemetry.js";
@@ -23,9 +23,19 @@ const GUARD_MAX_MS = 45_000;
 /** Mobs keep appearing for a moment after a kill; look again this long before going back to the chore. */
 const LINGER_MS = 800;
 const IGNORE_MS = 20_000;
-/** Creepers: one blow, then out of the blast radius before the fuse (1.5 s) can run down. */
-const CREEPER_BACKOFF_MS = 1_100;
-const CREEPER_SAFE = 6;
+/**
+ * Creepers go for one player and keep to them, whoever hits them. One starts to hiss within 3 blocks of its target, blows
+ * up 1.5 s later, and calms down (as slowly) only when the target is over 7 blocks away. So: hit it, driving it back,
+ * until it hisses. If a player is that close it is after them, and more blows are all that helps; otherwise it is after
+ * the bot, which gets clear until the fuse has run back.
+ */
+const CREEPER_BACKOFF_MS = 4_000;
+const CREEPER_SAFE = 7.5;
+const CREEPER_TARGET_DIST = 4;
+/** Fuse left over that is short enough to walk up to it again. */
+const FUSE_CALM_MS = 200;
+/** A blow with a stone sword or better kills at or below this. */
+const LAST_BLOW_HEALTH = 5;
 const FLEE_DIST = 18;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -164,9 +174,21 @@ export class Guard {
     let progressAt = Date.now();
     let following = false;
     let lastDist = bot.entity.position.distanceTo(target.position);
+    // a creeper that is after the bot is best hit from as far as the sword reaches
+    const atPlayer = (e: Entity): boolean => members().some((m) => dist3(m.pos, e.position) <= CREEPER_TARGET_DIST);
     const follow = (): void => {
-      if (!following) bot.pathfinder.setGoal(new goals.GoalFollow(target, creeper ? 2 : MELEE_DIST), true);
+      if (!following) bot.pathfinder.setGoal(new goals.GoalFollow(target, creeper && !atPlayer(target) ? 2 : MELEE_DIST), true);
       following = true;
+    };
+    /** How far the creeper's fuse has burnt, as well as can be told from here. */
+    let fuse = 0;
+    let fuseAt = Date.now();
+    const hissing = (e: Entity): boolean => {
+      const on = entityMeta(bot, e, "swell_dir", 16) === 1;
+      const t = Date.now();
+      fuse = Math.max(0, fuse + (on ? t - fuseAt : fuseAt - t));
+      fuseAt = t;
+      return on;
     };
     const giveUp = (why: string): void => {
       console.log(`[${bot.username}] guard: leaving the ${mob.name} (${why})`);
@@ -190,13 +212,17 @@ export class Guard {
           return false;
         }
         lastDist = bot.entity.position.distanceTo(live.position);
-        if (await swing.tryHit(live)) {
+        if (creeper && hissing(live) && !atPlayer(live)) {
+          const last = Number(entityMeta(bot, live, "health", 9) ?? 20) <= LAST_BLOW_HEALTH && swing.ready() && lastDist <= REACH;
+          if (!last) {
+            await this.backOff(live, () => stopped() || (!hissing(live) && fuse <= FUSE_CALM_MS));
+            following = false;
+            continue;
+          }
+        }
+        if (await swing.tryHit(live, creeper)) {
           swings += 1;
           progressAt = Date.now();
-          if (creeper) {
-            await this.backOff(live, stopped);
-            following = false;
-          }
         }
         follow();
         await sleep(TICK_MS);
@@ -207,11 +233,13 @@ export class Guard {
     }
   }
 
-  private async backOff(from: Entity, stopped: () => boolean): Promise<void> {
+  /** Out of the blast, and stay out until `done`. */
+  private async backOff(from: Entity, done: () => boolean): Promise<void> {
     const bot = this.bot as BotWithPathfinder;
-    bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, CREEPER_SAFE + 1)), true);
+    bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, Math.ceil(CREEPER_SAFE) + 1)), true);
+    bot.setControlState("sprint", true);
     const t0 = Date.now();
-    while (!stopped() && Date.now() - t0 < CREEPER_BACKOFF_MS && bot.entities[from.id] && bot.entity.position.distanceTo(from.position) < CREEPER_SAFE) await sleep(TICK_MS);
+    while (!done() && Date.now() - t0 < CREEPER_BACKOFF_MS && bot.entities[from.id]) await sleep(TICK_MS);
   }
 
   /** Get away from `mob`: toward the nearest player unless that means running past it, else straight away. */

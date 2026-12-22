@@ -12,6 +12,7 @@
 
 - **Shooters** (skeletons, pillagers, witches ...) count as a threat within 12 blocks instead of 8: they fire from outside the smaller radius.
 
+- **Creepers** keep to the player they picked, whoever hits them. The bot hits one until it hisses, and gets clear only if it is the bot the creeper is after.
 - **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned.
 - **A mob it gave up on** is left alone for 20 s, unless it hurts somebody again.
 
@@ -68,7 +69,7 @@ Every trigger is gated on the **bot's own distance to the mob first**. The bot n
 Notes:
 - mineflayer fires `entityHurt` for any tracked player (up to 128 blocks here), so the engage radius is mandatory, not an optimisation.
 - **Never targets:** players, tamed wolves or cats, villagers, iron golems, or neutral mobs that aren't angry (endermen, zombified piglins).
-- Creepers: hit once and back off, or keep away. Wardens: flee.
+- Creepers: see the status section above. Wardens: flee.
 - Guard is the **top-priority phase of the role loop**, not a free-running reflex, so it doesn't fight a chore's pathfinder for control. Outside the role the existing reach-only defend reflex is unchanged.
 - The radii are constants in the guard module, tuned after live play.
 - Optional, off by default: a "rescue" exception that widens the engage radius to ~24 only when the player being hit is at ≤ 6 health.
