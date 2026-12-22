@@ -47,15 +47,27 @@ function nearBuild(at: WanderAt, feet: Vec3): boolean {
   return false;
 }
 
-export function pickWanderSpot(at: WanderAt, self: P3, centre: P3, rand: () => number = Math.random): Vec3 | null {
+/** Drowned come out of (and throw from) any stretch of water at night. */
+const WATER_CLEARANCE = 10;
+/** Strolls at night stay this close to the group. */
+export const NIGHT_WANDER_MAX = 10;
+
+function nearWater(at: WanderAt, feet: Vec3): boolean {
+  for (let dx = -WATER_CLEARANCE; dx <= WATER_CLEARANCE; dx += 2)
+    for (let dz = -WATER_CLEARANCE; dz <= WATER_CLEARANCE; dz += 2)
+      for (let dy = -4; dy <= 0; dy++) if (at(feet.offset(dx, dy, dz))?.name === "water") return true;
+  return false;
+}
+
+export function pickWanderSpot(at: WanderAt, self: P3, centre: P3, rand: () => number = Math.random, night = false): Vec3 | null {
   for (let i = 0; i < TRIES; i++) {
     const a = rand() * 2 * Math.PI;
-    const r = WANDER_MIN + rand() * (WANDER_MAX - WANDER_MIN);
+    const r = WANDER_MIN + rand() * ((night ? NIGHT_WANDER_MAX : WANDER_MAX) - WANDER_MIN);
     const x = Math.floor(centre.x + Math.cos(a) * r);
     const z = Math.floor(centre.z + Math.sin(a) * r);
     if (Math.hypot(x - self.x, z - self.z) < MIN_WALK) continue;
     const feet = groundIn(at, x, Math.floor(centre.y), z);
-    if (feet && !nearBuild(at, feet)) return feet;
+    if (feet && !nearBuild(at, feet) && !(night && nearWater(at, feet))) return feet;
   }
   return null;
 }

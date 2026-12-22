@@ -15,6 +15,7 @@ import type { Guard } from "./guard-fight.js";
 import type { ItemWorker } from "./item-work.js";
 import type { Chore, P3, SeenPlayer } from "./types.js";
 import { fail, ok, sleepAbortable } from "./result.js";
+import { isDarkHours } from "../skills/auto-behaviors.js";
 import { pickWanderSpot } from "./wander.js";
 
 const { goals } = pathfinderPkg;
@@ -106,7 +107,7 @@ async function wander(bot: Bot, view: RoleView, ctx: ChoreRunContext): Promise<S
   // around the nearest member rather than the centroid when the group is spread out
   const near = nearestMember(view.obs.self, a.members)!;
   const centre: P3 = a.members.some((m) => dist3(m.pos, a.centre) <= 16) ? a.centre : near.player.pos;
-  const spot = pickWanderSpot((p) => bot.blockAt(p), view.obs.self, centre);
+  const spot = pickWanderSpot((p) => bot.blockAt(p), view.obs.self, centre, Math.random, isDarkHours(bot.time?.timeOfDay));
   if (!spot) return fail("no_source", "no natural spot to wander to here");
   const r = await navigate(bot, new goals.GoalNear(spot.x, spot.y, spot.z, 1), {
     label: `a spot near the group (${spot.x}, ${spot.y}, ${spot.z})`,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Vec3 } from "vec3";
-import { WANDER_MAX, groundIn, pickWanderSpot, type WanderAt } from "./wander.js";
+import { NIGHT_WANDER_MAX, WANDER_MAX, groundIn, pickWanderSpot, type WanderAt } from "./wander.js";
 
 /** Flat grass at y=63 (feet at 64), with overrides by "x,y,z" or a column rule. */
 const world = (special: (x: number, y: number, z: number) => string | null = () => null): WanderAt => (p) => {
@@ -23,6 +23,20 @@ describe("pickWanderSpot", () => {
       expect(d).toBeGreaterThanOrEqual(5);
       expect(d).toBeLessThanOrEqual(WANDER_MAX + 1);
     }
+  });
+
+  it("stays close, and well away from water, at night", () => {
+    const rand = seeded();
+    const river = world((x, y) => (y === 63 && x > 9 ? "water" : null));
+    let picked = 0;
+    for (let i = 0; i < 40; i++) {
+      const p = pickWanderSpot(river, HERE, HERE, rand, true);
+      if (!p) continue;
+      picked++;
+      expect(p.x).toBeLessThanOrEqual(0);
+      expect(Math.hypot(p.x - 0.5, p.z - 0.5)).toBeLessThanOrEqual(NIGHT_WANDER_MAX + 1);
+    }
+    expect(picked).toBeGreaterThan(20);
   });
 
   it("never picks water, a build or its yard", () => {

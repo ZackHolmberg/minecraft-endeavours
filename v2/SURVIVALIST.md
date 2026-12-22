@@ -16,7 +16,7 @@
 - **After asking for food** it waits 20 s for an answer, and drops a chore to pick up food it asked for.
 
 - **Creepers** keep to the player they picked, whoever hits them. The bot hits one until it hisses, and gets clear only if it is the bot the creeper is after.
-- **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned.
+- **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned. Strolls at night stay within 10 blocks of the group and 10 blocks from water.
 - **A mob it gave up on** is left alone for 20 s, unless it hurts somebody again.
 
 Nights without armor are still the riskiest part: try a full night outside after changing the guard.
