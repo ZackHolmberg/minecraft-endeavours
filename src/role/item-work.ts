@@ -125,7 +125,7 @@ export class ItemWorker {
     let before = new Set<string>();
     return runItemChore(
       {
-        buildView: (g, ex) => buildWorldView(bot, g, undefined, ex),
+        buildView: (g, ex) => buildWorldView(bot, g, undefined, ex, () => ctx.signal.aborted),
         plan: planGoals,
         execute: (step, sctx) => {
           if (step.op === "place_station" && step.block === "furnace") before = new Set(this.furnaces().map(cell));

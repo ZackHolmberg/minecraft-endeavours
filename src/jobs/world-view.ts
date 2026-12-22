@@ -92,7 +92,7 @@ function dimensionOf(bot: Bot): WorldView["dimension"] {
   return "overworld";
 }
 
-export async function buildWorldView(bot: Bot, goals: Goal[], radius: number = DEFAULT_SCAN_RADIUS, exclude?: ExcludeFn): Promise<WorldView> {
+export async function buildWorldView(bot: Bot, goals: Goal[], radius: number = DEFAULT_SCAN_RADIUS, exclude?: ExcludeFn, stop?: () => boolean): Promise<WorldView> {
   const mode = currentGameMode(bot);
   const pos = bot.entity.position.clone(); // stable across the yields below
   const position = { x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z) };
@@ -106,6 +106,7 @@ export async function buildWorldView(bot: Bot, goals: Goal[], radius: number = D
   const scan = async (name: string, r: number, count: number): Promise<void> => {
     const id = bot.registry.blocksByName[name]?.id;
     if (id === undefined) return;
+    if (stop?.()) return; // the caller has lost interest: hand back what there is
     if (scans++ % YIELD_EVERY === YIELD_EVERY - 1) await new Promise<void>((res) => setImmediate(res));
     const isLog = isTreeLogName(name);
     // an exhausted area (unreachable ores, see exhausted.ts) is not "in view": scan deeper so what is left still shows
