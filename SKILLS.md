@@ -651,7 +651,7 @@ Caveats: light comes from the chunk data the bot holds (`light` on each block); 
 
 ## Job tools (v2)
 
-These start/stop background jobs ([JOBS.md](JOBS.md)) and **return at once**; the tool result ends with "reply briefly and end your turn — you'll get a [job finished]/[job failed] message". Calling any movement/mining/crafting tool while a job runs cancels it (exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build pixelArt surviveNight find inspect planRoute cancelJob`). `state` is the `AchieveResult` `{ ok, jobId, message, rawNeeds?, unresolved? }`.
+These start/stop background jobs ([JOBS.md](JOBS.md)) and **return at once**; the tool result ends with "reply briefly and end your turn — you'll get a [job finished]/[job failed] message". Calling any movement/mining/crafting tool while a job runs cancels it (exempt: `say whisper observeSurroundings checkInventory remember setTaskQueue advanceTaskQueue achieve build pixelArt surviveNight find inspect planRoute cancelJob doAfter`). While a job a player asked for runs (not a follow), starting another one is refused ("not started: you're still busy with ..."): `doAfter` to do both, `cancelJob` to replace it. `state` is the `AchieveResult` `{ ok, jobId, message, rawNeeds?, unresolved? }`.
 
 ### `achieve` — get items via a planned background job
 
@@ -733,6 +733,10 @@ cancelJob(bot): Promise<SkillResult>
 |---|---|
 | Success | `cancelled the job (<goals or label>)` · `no job is running` (ok:true) |
 | Failures | None. No `[job …]` event follows a cancel. |
+
+### `doAfter` — put a request on hold until the job is over
+
+Claude backend only (`doAfterSpec` in `agent/mid-action.ts`; it belongs to the session, not to `SKILL_SPECS`). `doAfter({ request, reply })` sends `reply` and hands the request back as a new message once the running job is over. Refused with "do it now" when no job runs, or only a follow.
 
 ### `setRole` — play alongside the players
 

@@ -140,7 +140,11 @@ export class EarlyEndTracker {
     let ackOnly = true; // every spoken line looks like an acknowledgement
     for (const [id, name] of t.tools) {
       if (t.results.get(id) !== true) return false; // pending or failed: the model has to see the result
-      if (SPEECH.has(name)) {
+      if (name === "doAfter") {
+        // it sent its own reply and the request is on the waiting list: nothing left for this session
+        speech = true;
+        launched = true;
+      } else if (SPEECH.has(name)) {
         speech = true;
         if (!looksLikeAck(spokenText(t.inputs.get(id)))) ackOnly = false;
       } else if (!EARLY_END_COMPANIONS.has(name)) return false;

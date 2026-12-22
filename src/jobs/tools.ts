@@ -44,6 +44,7 @@ export const JOB_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
   "planRoute",
   "cancelJob",
   "setRole",
+  "doAfter",
 ]);
 
 /** True when calling `tool` should cancel the running job first (and tell the model so). */

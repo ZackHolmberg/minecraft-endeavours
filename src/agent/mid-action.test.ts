@@ -48,7 +48,13 @@ vi.mock("./planning-context.js", () => ({ buildAgentContext: vi.fn(async () => "
 // npc-agent first: the registry and the tools import each other, and this is the app's load order
 import "./npc-agent.js";
 import { ClaudeBackend } from "./backend/claude-backend.js";
-import { midActionNote, resolveMidAction } from "./mid-action.js";
+import { asksForInfo, midActionNote, resolveMidAction, soundsUrgent } from "./mid-action.js";
+import { jobGuardRefusal } from "./skill-tools.js";
+import { recordConversation } from "../memory/conversation-log.js";
+import { noteRoutedChat } from "../observability/telemetry.js";
+import { registerJobRunner, unregisterJobRunner } from "../jobs/registry.js";
+import type { JobRunner } from "../jobs/runner.js";
+import type { Job } from "../jobs/types.js";
 import { SKILL_SPECS } from "../skills/registry.js";
 import { createBotState, registerBotState, unregisterBotState, type BotState } from "../state/index.js";
 import type { BotConfig } from "../types.js";
@@ -75,7 +81,7 @@ beforeEach(async () => {
   NAME = `midbot${++seq}`;
   sessions.length = 0;
   walking = 0;
-  bot = { username: NAME, chat: vi.fn(), whisper: vi.fn(), players: { Alex: {} } } as unknown as Bot;
+  bot = { username: NAME, chat: vi.fn(), whisper: vi.fn(), players: { Alex: { entity: { position: { x: 10.5, y: 64, z: -3.2 } } } } } as unknown as Bot;
   state = createBotState();
   registerBotState(NAME, state);
   // a walk that ends when told to, or soon after a stop, like the real one
@@ -290,11 +296,217 @@ describe("resolveMidAction", () => {
     expect(resolveMidAction({ ...base, decision: "now", said: ["ok"] })).toBe("now");
     expect(resolveMidAction({ ...base, said: ["about halfway"] })).toBe("answered");
     expect(resolveMidAction({ ...base, said: ["on it"] })).toBe("later");
+    // the live run: a status answer that contains "on my way" was taken for a promise and given twice
+    expect(resolveMidAction({ ...base, said: ["walking over to 860 64 -12 right now, still on my way"], question: true })).toBe("answered");
     expect(resolveMidAction(base)).toBe("unresolved");
     expect(resolveMidAction({ ...base, soft: true })).toBe("ignored");
     expect(resolveMidAction({ ...base, soft: true, completed: false })).toBe("unresolved");
   });
   it("only mentions an answer when there was one", () => {
-    expect(midActionNote("later", "x", [])).not.toContain("already answered");
+    expect(midActionNote({ decision: "later", running: "x", said: [] })).not.toContain("already answered");
   });
+});
+
+describe("reading the message", () => {
+  const names = ["Steve_AI", "steve"];
+  it.each(["steve what are you up to right now?", "steve, how much longer?", "steve are you coming back", "where are you", "Steve_AI do you have torches?"])("%s only wants an answer", (t) => {
+    expect(asksForInfo(chat(t), names)).toBe(true);
+  });
+  it.each(["steve can you grab some coal?", "steve then give me 3 bread", "steve come here", "steve could you also bring torches", "steve how about you get some wood", "steve why don't you follow me"])("%s asks for something", (t) => {
+    expect(asksForInfo(chat(t), names)).toBe(false);
+  });
+  it("knows trouble from a wish", () => {
+    expect(soundsUrgent(chat("steve help, creeper!"))).toBe(true);
+    expect(soundsUrgent(chat("steve come over here please"))).toBe(false);
+  });
+});
+
+describe("another player asks while the action is for someone else", () => {
+  const from = (player: string, text: string) => {
+    noteRoutedChat(NAME, { player, route: "name-mention", at: Date.now() } as Parameters<typeof noteRoutedChat>[1]);
+    backend.pushUserMessage(`[public chat] <${player}> ${text}\n(they said your name; reply with say.)`);
+  };
+  beforeEach(async () => {
+    // a walk Tess asked for, instead of the anonymous one of the outer setup
+    await endFirstTask();
+    await tick(500);
+    from("Tess", "steve go to the hill");
+    await tick(100);
+    void mains()[1]!.call("goTo", {});
+    await tick(1_500);
+  });
+
+  it("does not drop it for a wish, and says why", async () => {
+    from("Anna", "steve come over here please");
+    await tick(300);
+    const side = sides()[0]!;
+    expect(side.sent[0]).toContain("that is for Tess");
+    const r = JSON.stringify(await side.call("switchNow", { reply: "leaving Tess for you" }));
+    expect(r).toContain("Tess asked for what you're doing");
+    expect(walking).toBe(1);
+    expect(bot.chat).not.toHaveBeenCalledWith("leaving Tess for you");
+    const done = side.call("doAfter", { reply: "sure, once Tess is sorted" });
+    await tick(800);
+    await done;
+    expect(walking).toBe(1);
+  });
+
+  it("drops it when they are in danger, and remembers who is still waiting", async () => {
+    from("Anna", "steve help, creeper!");
+    await tick(300);
+    const done = sides()[0]!.call("switchNow", { reply: "coming!" });
+    await tick(1_500);
+    await done;
+    expect(walking).toBe(0);
+    expect(mains()[2]!.sent[0]).toContain("Tess is still waiting for that");
+  });
+
+  it("lets the same player change their mind", async () => {
+    from("Tess", "steve come back");
+    await tick(300);
+    const done = sides()[0]!.call("switchNow", { reply: "ok" });
+    await tick(1_500);
+    await done;
+    expect(walking).toBe(0);
+  });
+});
+
+describe("a request while a background job runs", () => {
+  let job: Job | null;
+  const runner = { isRunning: () => job?.status === "running", current: () => job, currentRequested: () => job, isChoreRunning: () => false, hasRequestedJob: () => job?.status === "running", cancel: async () => {}, dispose: async () => {} };
+  const logs = () => ({ kind: "achieve", status: "running", goals: [{ item: "oak_log", count: 12 }], deliverTo: "Alex", requestedBy: "Alex" }) as unknown as Job;
+  beforeEach(async () => {
+    await endFirstTask();
+    await tick(500);
+    job = logs();
+    await registerJobRunner(NAME, runner as unknown as JobRunner);
+  });
+  afterEach(async () => {
+    job = null;
+    await unregisterJobRunner(NAME);
+  });
+  async function postpone() {
+    backend.pushUserMessage(chat("steve then give me 3 bread"));
+    await tick(300);
+    const m = mains()[1]!;
+    const done = m.call("doAfter", { request: "give Alex 3 bread", reply: "sure, after the logs" });
+    await tick(1_000);
+    await done;
+    m.finish();
+    await tick(200);
+  }
+
+  it("is held until the job is over, then handled together with the report", async () => {
+    await postpone();
+    expect(bot.chat).toHaveBeenCalledWith("sure, after the logs");
+    await tick(20_000);
+    expect(mains()).toHaveLength(2);
+    expect(backend.isBusy()).toBe(false);
+    job!.status = "done";
+    backend.pushUserMessage("[job finished] achieve oak_log x12");
+    await tick(500);
+    expect(mains()).toHaveLength(3);
+    const text = mains()[2]!.sent[0]!;
+    expect(text).toContain("[job finished]");
+    expect(text).toContain('Still to do: "give Alex 3 bread"');
+    expect(text).toContain("has NOT been done yet");
+  });
+
+  it("comes back with the place where they stood", async () => {
+    noteRoutedChat(NAME, { player: "Alex", route: "name-mention", at: Date.now() } as Parameters<typeof noteRoutedChat>[1]);
+    await postpone();
+    job!.status = "cancelled";
+    await tick(1_000);
+    expect(mains()[2]!.sent[0]).toContain("Alex was at 10 64 -4");
+  });
+
+  it("is not remembered as done", async () => {
+    vi.mocked(recordConversation).mockClear();
+    await postpone();
+    const outcome = vi.mocked(recordConversation).mock.calls.map((c) => c[1]).find((e) => e.kind === "outcome");
+    expect(outcome!.text).toContain("NOT done yet");
+  });
+
+  it("also comes back when the job ends without a report", async () => {
+    await postpone();
+    job!.status = "cancelled";
+    await tick(1_000);
+    expect(mains()).toHaveLength(3);
+    expect(mains()[2]!.sent[0]).toContain("give Alex 3 bread");
+  });
+
+  it("tells a task in between what is already on hold", async () => {
+    await postpone();
+    backend.pushUserMessage(chat("steve how's it going?"));
+    await tick(300);
+    expect(mains()).toHaveLength(3);
+    expect(mains()[2]!.sent[0]).toContain('Already on hold for when the running job is over');
+    expect(mains()[2]!.sent[0]).not.toContain("has NOT been done yet");
+  });
+
+  it("is off after a stop, but the stop task knows about it", async () => {
+    await postpone();
+    job!.status = "cancelled";
+    backend.releaseHeld();
+    backend.pushUserMessage(chat("steve stop"));
+    await tick(500);
+    expect(mains()).toHaveLength(3);
+    expect(mains()[2]!.sent[0]).toContain("Don't do it unless they ask again");
+  });
+
+  it("holds what a mid-action session put off while a launcher was still starting the job", async () => {
+    job = null;
+    backend.pushUserMessage(chat("steve go to the hill"));
+    await tick(100);
+    void mains()[1]!.call("goTo", {}); // stands in for a slow launcher
+    await tick(1_500);
+    const side = await interject("steve and torches for Anna");
+    const done = side.call("doAfter", { reply: "sure, right after" });
+    await tick(800);
+    await done;
+    job = logs();
+    arrive();
+    const said = mains()[1]!.call("say", { message: "logs coming up" });
+    await tick(800);
+    await said;
+    mains()[1]!.finish();
+    await tick(5_000);
+    expect(mains().filter((m) => m.sent[0]?.includes("torches for Anna") && m.sent[0].includes("NOT been done yet"))).toHaveLength(0);
+    job.status = "done";
+    await tick(1_000);
+    expect(mains().filter((m) => m.sent[0]?.includes("torches for Anna") && m.sent[0].includes("NOT been done yet"))).toHaveLength(1);
+  });
+
+  it("without a job there is nothing to wait for", async () => {
+    job = null;
+    backend.pushUserMessage(chat("steve give me 3 bread"));
+    await tick(300);
+    expect(JSON.stringify(await mains()[1]!.call("doAfter", { request: "x", reply: "later" }))).toContain("do it now");
+  });
+
+  it("another job does not silently replace it", () => {
+    expect(jobGuardRefusal("achieve", job, ["Alex"])).toContain("doAfter");
+    expect(jobGuardRefusal("goTo", job, ["Alex"])).toBeNull(); // "come here" from the owner: their call, as before
+    expect(jobGuardRefusal("goTo", job, ["Anna"])).toContain("for Alex");
+    expect(jobGuardRefusal("stop", job, ["Anna"])).toBeNull();
+    expect(jobGuardRefusal("say", job, ["Anna"])).toBeNull();
+    expect(jobGuardRefusal("achieve", { ...job!, status: "cancelled" }, ["Anna"])).toBeNull();
+    expect(jobGuardRefusal("achieve", { ...job!, kind: "follow" }, ["Alex"])).toBeNull();
+  });
+});
+
+it("a task that only talked is not remembered as finished", async () => {
+  vi.mocked(recordConversation).mockClear();
+  arrive();
+  await endFirstTask();
+  backend.pushUserMessage(chat("steve thanks"));
+  await tick(300);
+  const m = mains()[1]!;
+  const said = m.call("say", { message: "any time" });
+  await tick(900);
+  await said;
+  m.finish();
+  await tick(300);
+  const outcomes = vi.mocked(recordConversation).mock.calls.map((c) => c[1]).filter((e) => e.kind === "outcome");
+  expect(outcomes[outcomes.length - 1]!.text).toContain("only talked");
 });

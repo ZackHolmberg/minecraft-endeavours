@@ -33,6 +33,7 @@ import { jobLabel } from "../jobs/describe.js";
 import { getJobRunner } from "../jobs/registry.js";
 import { getRole } from "../role/registry.js";
 import { shouldCancelJobFor } from "../jobs/tools.js";
+import type { Job } from "../jobs/types.js";
 import { recordConversation } from "../memory/conversation-log.js";
 import { markReply, recordEvent, summarizeArgs } from "../observability/telemetry.js";
 import {
@@ -62,6 +63,7 @@ const GUARD_EXEMPT = new Set([
   "setTaskQueue",
   "advanceTaskQueue",
   "cancelJob",
+  "doAfter",
 ]);
 
 interface FailureRecord {
@@ -160,6 +162,34 @@ async function withJobAutoCancel(
     : { ...result, message: `(your running job "${goals}" was cancelled because you started something else) ${result.message}` };
 }
 
+/** Job starters that replace whatever job is running. */
+const JOB_LAUNCHERS: ReadonlySet<string> = new Set(["achieve", "build", "pixelArt", "surviveNight", "find", "followPlayer"]);
+/** Never worth refusing: getting out of trouble, stopping. */
+const URGENT_TOOLS: ReadonlySet<string> = new Set(["stop", "flee", "attack", "eat"]);
+
+/** Who the running task is for (the players whose messages it answers). */
+const taskAskers = new Map<string, readonly string[]>();
+export function setTaskAskers(botUsername: string, players: readonly string[]): void {
+  taskAskers.set(botUsername, players);
+}
+
+/**
+ * A job a player is waiting for must not vanish because something else was asked: "give me bread" and, a moment later,
+ * someone else's "give me torches" used to cancel the bread without a word. So starting another job, or (when a
+ * different player asks) anything else that would cancel it, is refused until the model decides: doAfter keeps both,
+ * cancelJob says the old one is off. A follow has no end to wait for and is still simply replaced.
+ */
+export function jobGuardRefusal(tool: string, job: Job | null, askers: readonly string[]): string | null {
+  if (!job || job.status !== "running" || job.chore || job.kind === "follow" || URGENT_TOOLS.has(tool)) return null;
+  const owner = job.deliverTo ?? job.requestedBy;
+  const byOther = !!owner && askers.length > 0 && !askers.includes(owner);
+  if (!JOB_LAUNCHERS.has(tool) && !(byOther && shouldCancelJobFor(tool, true))) return null;
+  return (
+    `not started: you're still busy with "${jobLabel(job)}"${owner ? ` for ${owner}` : ""}, and this would throw that away. ` +
+    `Both wanted${byOther ? " (it is someone else asking now, so normally yes)" : ""}: call doAfter and end your turn. Only if they want this INSTEAD: cancelJob, then call ${tool} again.`
+  );
+}
+
 /** A tool call of the bot's task session that hasn't returned yet (jobs and mid-action sessions aren't in here). */
 export interface InFlightTool {
   name: string;
@@ -188,7 +218,14 @@ async function trackInFlight(spec: SkillSpec, bot: Bot, args: unknown, run: () =
 }
 
 function wrapSpec(spec: SkillSpec, sideReply = false): SkillSpec {
-  const run = (bot: Bot, args: unknown) => withJobAutoCancel(spec, bot, () => runWrapped(spec, bot, args, sideReply));
+  const run = async (bot: Bot, args: unknown): Promise<SkillResult> => {
+    const refusal = sideReply ? null : jobGuardRefusal(spec.name, getJobRunner(bot.username)?.current() ?? null, taskAskers.get(bot.username) ?? []);
+    if (refusal) {
+      console.log(`[${bot.username}] ✗ ${spec.name}: ${refusal.slice(0, 120)}`);
+      return { ok: false, message: refusal };
+    }
+    return withJobAutoCancel(spec, bot, () => runWrapped(spec, bot, args, sideReply));
+  };
   return { ...spec, run: sideReply ? run : (bot, args) => trackInFlight(spec, bot, args, () => run(bot, args)) };
 }
 
@@ -269,8 +306,16 @@ export function buildSkillsServerFor(
 // Defaults: the full Claude surface (all 36), preserving today's behavior.
 export const ALLOWED_TOOL_NAMES: readonly string[] = allowedToolNamesFor(CLAUDE_SPECS);
 
-export function buildSkillsServer(bot: Bot, gate?: ToolGate): McpSdkServerConfigWithInstance {
-  return buildSkillsServerFor(bot, CLAUDE_SPECS, gate);
+/** The full Claude surface, plus tools that belong to the session itself (doAfter). */
+export function buildSkillsServer(bot: Bot, gate?: ToolGate, extra: SkillSpec[] = []): McpSdkServerConfigWithInstance {
+  return buildSkillsServerFor(bot, [...CLAUDE_SPECS, ...extra], gate);
+}
+
+/** Say something as the running task's reply, on the channel the player used. Returns what was sent. */
+export async function speakTo(bot: Bot, text: string, whisperTo: string | null): Promise<string | null> {
+  const spec = wrapSpec(CLAUDE_SPECS.find((s) => s.name === (whisperTo ? "whisper" : "say"))!);
+  const r = await spec.run(bot, whisperTo ? { player: whisperTo, message: text } : { message: text });
+  return r.ok ? ((r.state as { sent?: string } | undefined)?.sent ?? null) : null;
 }
 
 /** The real tools a mid-action session gets (mid-action.ts): it may talk and look, never act. */

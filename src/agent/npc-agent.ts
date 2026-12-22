@@ -117,6 +117,7 @@ export class NpcAgent {
       void runSkill(bot, "stop", undefined, () => stop(bot));
     }
     if (!(this.backend instanceof ClaudeBackend)) return stopsJob;
+    if (stopCmd) this.backend.releaseHeld();
     if (!this.backend.isBusy() || !stopCmd) return stopsJob;
     console.log(`[${bot.username}] stop command from ${event.sender} — halting and interrupting current event`);
     void runSkill(bot, "stop", undefined, () => stop(bot));

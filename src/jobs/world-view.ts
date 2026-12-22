@@ -1,8 +1,7 @@
 /**
  * WorldView builder: the planner's picture of the world, from the live bot +
- * world memory. Cheap by design: a bounded `findBlocks` scan restricted to
- * block types the goal's plan could use (logs, stone, ores, sand, …), not a
- * full-world scan.
+ * world memory. Cheap by design: one bounded pass (block-scan.ts) for the
+ * block types the goal's plan could use (logs, stone, ores, sand, …).
  */
 import type { Bot } from "mineflayer";
 import { Vec3 } from "vec3";
@@ -11,27 +10,22 @@ import { plan as planGoals } from "../planner/plan.js";
 import type { Goal, WorldView } from "../planner/types.js";
 import { currentGameMode } from "../skills/game-mode.js";
 import { huntableCounts } from "../skills/hunting.js";
+import { scanNearestBlocks } from "./block-scan.js";
 import { touchesLiquid, type ExcludeFn } from "./exhausted.js";
 import { isTreeLogName, speciesViewScore } from "../skills/tree-felling.js";
 
 export const DEFAULT_SCAN_RADIUS = 48;
 const STATION_RADIUS = 32;
+const STATIONS: ReadonlySet<string> = new Set(["crafting_table", "furnace"]);
 /** The client only sees entities this far out anyway (server tracking range for animals is 48-96). */
 const HUNT_RADIUS = 48;
 /** Nearest positions kept per block type (we only need count>0 and the nearest distance). */
 const PER_TYPE_COUNT = 8;
 const MAX_CONTAINER_DISTANCE = 200;
-/**
- * `findBlocks` is synchronous and its cost grows steeply with radius (about 10x
- * more loaded columns at r=160 than at r=48). So: every type is scanned only at
- * the base radius; wider radii re-scan just the goal's own gather blocks that
- * the base scan missed, in growing shells; and the loop yields to the event
- * loop every few scans so keepalives / pathfinder / reflex ticks keep running.
- */
+/** Every type is scanned at the base radius; wider ones only look for the goal's own gather blocks the base scan missed. */
 const BASE_SCAN_RADIUS = 48;
 const WIDE_SCAN_RADII = [96, 160] as const;
 const WIDE_PER_TYPE_COUNT = 2;
-const YIELD_EVERY = 3;
 /** Logs are scanned wider: a tall tree's canopy would fill the nearest-N and hide a short tree behind it. */
 const LOG_PER_TYPE_COUNT = 64;
 /** A species with logs in view but none fellable from the ground stays a last resort (not "absent"). */
@@ -102,51 +96,39 @@ export async function buildWorldView(bot: Bot, goals: Goal[], radius: number = D
   const registryNames = Object.keys(bot.registry.blocksByName);
   const goalBlocks = goalGatherBlocks(goals, inventory, position);
   const wanted = relevantBlockNames(registryNames, goalBlocks);
-  let scans = 0;
-  const scan = async (name: string, r: number, count: number): Promise<void> => {
-    const id = bot.registry.blocksByName[name]?.id;
-    if (id === undefined) return;
-    if (stop?.()) return; // the caller has lost interest: hand back what there is
-    if (scans++ % YIELD_EVERY === YIELD_EVERY - 1) await new Promise<void>((res) => setImmediate(res));
-    const isLog = isTreeLogName(name);
-    // an exhausted area (unreachable ores, see exhausted.ts) is not "in view": scan deeper so what is left still shows
-    const want = isLog ? Math.max(count, LOG_PER_TYPE_COUNT) : count;
-    let found = bot.findBlocks({ point: pos, matching: id, maxDistance: r, count: exclude ? want * 8 : want });
-    if (exclude) {
-      // same rule as the gather: after an area was written off, ore touching water / lava is not a source either
-      const wet = name.endsWith("_ore") ? (p: Vec3): boolean => touchesLiquid((x, y, z) => bot.blockAt(new Vec3(x, y, z))?.name ?? null, p.x, p.y, p.z) : (): boolean => false;
-      found = found.filter((p) => !exclude(p.x, p.y, p.z) && !wet(p)).slice(0, want);
+  const blockName = (x: number, y: number, z: number): string | null => bot.blockAt(new Vec3(x, y, z))?.name ?? null;
+  // an exhausted area (unreachable ores, see exhausted.ts) is not "in view"; same rule as the gather: after an area was
+  // written off, ore touching water / lava is not a source either
+  const accept = exclude
+    ? (name: string, x: number, y: number, z: number): boolean => STATIONS.has(name) || (!exclude(x, y, z) && !(name.endsWith("_ore") && touchesLiquid(blockName, x, y, z)))
+    : undefined;
+  const scan = async (names: readonly string[], maxDistance: number, count: number, extra: readonly string[] = []): Promise<Map<string, Vec3[]>> => {
+    const want = new Map<string, number>(extra.map((n) => [n, 1]));
+    for (const n of names) want.set(n, isTreeLogName(n) ? Math.max(count, LOG_PER_TYPE_COUNT) : count);
+    const all = await scanNearestBlocks(bot, { point: pos, maxDistance, want, accept, stop });
+    for (const name of names) {
+      const found = all.get(name);
+      if (!found) continue;
+      const nearest = found[0]!.distanceTo(pos);
+      if (isTreeLogName(name)) {
+        // Felling-aware: `nearest` becomes distance + tree penalty of the best tree choppable from the ground
+        // (short trees first), so the planner prefers a small oak over a jungle giant. See skills/tree-felling.ts.
+        const v = speciesViewScore((p) => bot.blockAt(p), found, pos);
+        nearbyBlocks[name] = v
+          ? { count: v.count, nearest: Math.round(v.score * 10) / 10 }
+          : { count: found.length, nearest: Math.round((nearest + UNFELLABLE_SPECIES_PENALTY) * 10) / 10 };
+      } else nearbyBlocks[name] = { count: found.length, nearest: Math.round(nearest * 10) / 10 };
     }
-    if (found.length === 0) return;
-    let nearest = Infinity;
-    for (const p of found) nearest = Math.min(nearest, p.distanceTo(pos));
-    if (isLog) {
-      // Felling-aware: `nearest` becomes distance + tree penalty of the best tree choppable from the ground
-      // (short trees first), so the planner prefers a small oak over a jungle giant. See skills/tree-felling.ts.
-      const v = speciesViewScore((p) => bot.blockAt(p), found, pos);
-      nearbyBlocks[name] = v
-        ? { count: v.count, nearest: Math.round(v.score * 10) / 10 }
-        : { count: found.length, nearest: Math.round((nearest + UNFELLABLE_SPECIES_PENALTY) * 10) / 10 };
-      return;
-    }
-    nearbyBlocks[name] = { count: found.length, nearest: Math.round(nearest * 10) / 10 };
+    return all;
   };
-  const baseR = Math.min(radius, BASE_SCAN_RADIUS);
-  for (const name of wanted) await scan(name, baseR, PER_TYPE_COUNT);
+  const base = await scan(wanted, Math.min(radius, BASE_SCAN_RADIUS), PER_TYPE_COUNT, [...STATIONS]);
   // wide radii: only what the goal itself needs and the base scan did not find
-  const missing = new Set(goalBlocks.filter((b) => registryNames.includes(b) && !nearbyBlocks[b]));
   for (const r of WIDE_SCAN_RADII) {
-    if (r > radius || missing.size === 0) continue;
-    for (const name of [...missing]) {
-      await scan(name, r, WIDE_PER_TYPE_COUNT);
-      if (nearbyBlocks[name]) missing.delete(name);
-    }
+    const missing = goalBlocks.filter((b) => registryNames.includes(b) && !nearbyBlocks[b]);
+    if (r <= radius && missing.length > 0) await scan(missing, r, WIDE_PER_TYPE_COUNT);
   }
 
-  const near = (block: string): boolean => {
-    const id = bot.registry.blocksByName[block]?.id;
-    return id !== undefined && bot.findBlock({ point: pos, matching: id, maxDistance: STATION_RADIUS }) !== null;
-  };
+  const near = (block: string): boolean => (base.get(block)?.[0]?.distanceTo(pos) ?? Infinity) <= STATION_RADIUS;
   const stations = { crafting_table: near("crafting_table"), furnace: near("furnace") };
 
   const containers: WorldView["containers"] = [];
