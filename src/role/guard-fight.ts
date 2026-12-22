@@ -13,6 +13,7 @@ import { getBotState } from "../state/index.js";
 import { recordEvent } from "../observability/telemetry.js";
 import { dist3, nearestMember } from "./group.js";
 import { ENGAGE_RADIUS, HurtLog, IgnoreList, ME, RETREAT_HEALTH, SELF_DEFENCE_DIST, SELF_HURT_RADIUS, chaseDist, chaseOver, decideGuard, shoots, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
+import { pickRetreat } from "./retreat.js";
 import type { P3, SeenPlayer } from "./types.js";
 
 const { goals } = pathfinderPkg;
@@ -37,6 +38,7 @@ const FUSE_CALM_MS = 200;
 /** A blow with a stone sword or better kills at or below this. */
 const LAST_BLOW_HEALTH = 5;
 const FLEE_DIST = 18;
+const UNDER_FIRE_MS = 4_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const eye = (p: P3, h: number): Vec3 => new Vec3(p.x, p.y + h, p.z);
@@ -55,6 +57,7 @@ export function clearLine(blockAt: (p: Vec3) => { boundingBox?: string } | null,
 export class Guard {
   private readonly hurts = new HurtLog();
   private readonly ignored = new IgnoreList();
+  private selfHurtAt = -Infinity;
 
   constructor(private readonly bot: Bot) {}
 
@@ -64,6 +67,7 @@ export class Guard {
   }
 
   noteSelfHurt(attacker: Entity): void {
+    this.selfHurtAt = Date.now();
     if (attacker.type !== "player" && attacker !== this.bot.entity) this.hurts.note({ attackerId: attacker.id, victim: ME, at: Date.now() });
   }
 
@@ -249,23 +253,33 @@ export class Guard {
     if (!live) return;
     const me = bot.entity.position;
     const strong = mob.name === "creeper" || mob.name === "warden";
-    if (!strong && members().some((m) => dist3(m.pos, me) <= 4)) {
-      await sleep(500); // already with someone: stay by them (the defend reflex still hits back)
+    const beside = members().some((m) => dist3(m.pos, me) <= 4);
+    // already with someone who keeps it off the bot: stay by them. Still being hit, or shot at: that isn't working, run.
+    const ranged = shoots(mob.name) || mob.trident === true;
+    const underFire = ranged || Date.now() - this.selfHurtAt < UNDER_FIRE_MS;
+    if (!strong && beside && !underFire) {
+      await sleep(500);
       return;
     }
-    const friend = members()
+    const friend = beside || ranged ? undefined : members()
       .map((m) => m.pos)
       .filter((p) => dist3(p, live.position) > dist3(p, me) && !strong)
       .sort((a, b) => dist3(a, me) - dist3(b, me))[0];
-    bot.pathfinder.setGoal(
-      friend ? new goals.GoalNear(friend.x, friend.y, friend.z, 2) : new goals.GoalInvert(new goals.GoalFollow(live, FLEE_DIST)),
-      !friend,
-    );
+    const at = (p: Vec3) => bot.blockAt(p, false);
+    const others = this.mobs([]).filter((m) => m.id !== mob.id && dist3(m.pos, me) <= ENGAGE_RADIUS).map((m) => m.pos);
+    const spot = friend ? null : pickRetreat(at, me, live.position, others, members().map((m) => m.pos), (a, b) => clearLine(at, eye(a, 1.5), eye(b, 1.5)));
+    if (friend) bot.pathfinder.setGoal(new goals.GoalNear(friend.x, friend.y, friend.z, 2));
+    else if (spot) bot.pathfinder.setGoal(new goals.GoalNear(spot.x, spot.y, spot.z, 1));
+    else bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(live, FLEE_DIST)), true);
+    console.log(`[${bot.username}] guard: getting clear of the ${mob.name}${mob.trident ? " with a trident" : ""}, ${Math.round(dist3(me, live.position))} blocks off, health ${Math.round(bot.health)}${spot ? ` -> ${spot.x} ${spot.y} ${spot.z}` : ""}`);
     const t0 = Date.now();
-    while (!stopped() && Date.now() - t0 < 6_000) {
+    // one that shoots follows and carries on: get properly out of its range
+    const enough = ranged ? FLEE_DIST - 1 : ENGAGE_RADIUS + 1;
+    while (!stopped() && Date.now() - t0 < (ranged ? 9_000 : 6_000)) {
       const e = bot.entities[mob.id];
-      if (!e || bot.entity.position.distanceTo(e.position) > ENGAGE_RADIUS + 1) break;
+      if (!e || bot.entity.position.distanceTo(e.position) > enough) break;
       if (friend && dist3(friend, bot.entity.position) <= 3) break;
+      if (spot && dist3(spot, bot.entity.position) <= 2) break;
       await sleep(TICK_MS * 2);
     }
     bot.pathfinder.setGoal(null);

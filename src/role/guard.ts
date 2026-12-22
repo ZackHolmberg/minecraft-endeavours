@@ -28,7 +28,7 @@ export const SELF_DEFENCE_DIST = 28;
 /** ... or when no blow has landed for this long. */
 export const CHASE_MS = 10_000;
 /** At or below this health the bot falls back to the players instead of fighting. */
-export const RETREAT_HEALTH = 6;
+export const RETREAT_HEALTH = 8;
 /** A mob on the bot's heels is dealt with even while it walks back to the group. */
 export const POINT_BLANK = 4;
 

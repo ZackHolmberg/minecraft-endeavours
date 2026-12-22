@@ -11,6 +11,7 @@
 - `attack` by kind ("cow") now passes over named, leashed, boated and baby animals for requested attacks too; naming the pet still works.
 
 - **Shooters** (skeletons, pillagers, witches ...) count as a threat within 12 blocks instead of 8: they fire from outside the smaller radius.
+- **Badly hurt** (health 8 or less) it retreats, and runs when standing next to a player doesn't stop the hits.
 
 - **Creepers** keep to the player they picked, whoever hits them. The bot hits one until it hisses, and gets clear only if it is the bot the creeper is after.
 - **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned.
@@ -64,7 +65,7 @@ Every trigger is gated on the **bot's own distance to the mob first**. The bot n
 | **Engage radius** (from the bot) | Mob within **~16 blocks of the bot** (20 for one that is hurting the bot itself). Outside that nothing triggers, `entityHurt` included. |
 | **Who it protects** | Inside that radius: a hostile within ~8 blocks of a group member or of the bot, or one that just hurt a player (`entityHurt` with a source). The one that hurt a player wins over one that's only nearby. |
 | **Chase cap** | Stop after ~12 blocks from the protected player, or after ~10 s, then go back to the chore. |
-| **Retreat** | Health ≤ 6: move toward the players. |
+| **Retreat** | Health ≤ 8: move toward the players, or to ground away from every mob around when that doesn't help. |
 
 Notes:
 - mineflayer fires `entityHurt` for any tracked player (up to 128 blocks here), so the engage radius is mandatory, not an optimisation.

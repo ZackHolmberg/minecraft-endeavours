@@ -184,7 +184,7 @@ A standing role (`setRole`, design and limits in [v2/SURVIVALIST.md](v2/SURVIVAL
 
 | Chore | When | What |
 |---|---|---|
-| `guard` | a hostile within 8 blocks of a player or the bot, 12 for one that shoots (pre-empts any other chore) | fight or fall back, 16-block engage radius from the bot, 20 for a mob that is hurting the bot itself. Runs from a drowned with a trident. |
+| `guard` | a hostile within 8 blocks of a player or the bot, 12 for one that shoots (pre-empts any other chore) | fight or, at health <= 8, fall back; 16-block engage radius from the bot, 20 for a mob that is hurting the bot itself. Runs from a drowned with a trident. |
 | `return` | > 32 blocks from the group | follow the nearest member back, or search where they were last seen |
 | `sleep` / `inside` | a player is in bed / all players are in a building at night | sleep in a free bed (or its own, taken along again) / stand in the same room until morning |
 | `pickup` | it asked for food and some lies within 10 blocks | walk onto it |
