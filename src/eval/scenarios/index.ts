@@ -1,4 +1,5 @@
 import type { Scenario, Suite } from "../types.js";
+import { role } from "./role.js";
 import { groups } from "./groups.js";
 import { polishC } from "./polish-c.js";
 import { polishD } from "./polish-d.js";
@@ -10,7 +11,7 @@ import { tier3 } from "./tier3.js";
 import { tier4 } from "./tier4.js";
 
 /** All scenarios, in run order. Add new groups here. */
-export const scenarios: Scenario[] = [...tier1, ...tier2, ...tier3, ...groups, ...polishA, ...polishB, ...polishC, ...polishD, ...tier4];
+export const scenarios: Scenario[] = [...tier1, ...tier2, ...tier3, ...groups, ...polishA, ...polishB, ...polishC, ...polishD, ...tier4, ...role];
 
 const globToRe = (g: string) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
 

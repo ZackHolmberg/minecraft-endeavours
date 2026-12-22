@@ -59,6 +59,31 @@ Spec for `src/eval/scenarios/*`. Contract: `src/eval/types.ts`; harness: [EVAL.m
 | cr.give_torches | plains | creative; Tester inv cleared | "give me 64 torches" | Tester ≥64 torch | 2m |
 | cr.place_on_flowers | plains | creative; row of poppy/dandelion/tulip/sapling/short_grass | "place a row of cobblestone from A to B" (custom placeBlocks, not a blueprint) | all 7 cells cobblestone (flowers broken first, grass replaced) | 4m |
 
+### Survivalist role (`--suite role`, `scenarios/role.ts`)
+
+All start with "come hang out with us and do your own thing". The bot carries stone tools, stocks and bread unless noted. On the plains sites everything above ground within 20 blocks is cleared first, so repeats don't trip over an earlier run's house or furnace.
+
+| id | what must hold | about |
+|---|---|---|
+| role.leash | Tester walks 80 blocks: bot never > 40 away, ends <= 32, no model call from walking | 1 min |
+| role.group | three players, one walks 75 blocks off alone: bot stays <= 40 from the other two | 1 min |
+| role.guard | zombie, then skeleton near the Tester: dead within 15 s and 10 s; wolf, villager, golem unhurt | 30 s |
+| role.guard_creeper | creeper killed before it blows up, Tester unhurt | 15 s |
+| role.guard_witch | witch near the Tester: dead within 45 s, bot alive | 45 s |
+| role.night_out | 5 min outside at night, natural mobs, stone tools: alive, never > 56 away | 5 min |
+| role.guard_limits | calm piglin and named zombie left alone; no run to a fight 28 blocks away (walking back to the group is fine) | 25 s |
+| role.retreat | health 6, a skeleton shooting, a player who doesn't help: alive after 35 s | 40 s |
+| role.way_back | dies, wakes up ~200 blocks away: back within 32 blocks in 4.5 min | 1 min |
+| role.requests | hands over 4 bread, carries on by itself, and does nothing after "stop" | 2 min |
+| role.notice | quiet about a buried diamond; a spawner in sight mentioned exactly once | 1.5 min |
+| role.food_hunt | food 6, no food held, 5 cows: eats; named cow and calf live, >= 2 of the herd left | 1.5 min |
+| role.food_ask | food 6, no animals: asks once, eats the bread tossed to it | 2 min |
+| role.iron | ore outcrop 14 blocks off: iron pickaxe within 6 min | 2 min |
+| role.night | goes in, shuts the door, sleeps when the Tester does, gets up | 30 s |
+| role.high_ground | Tester on a 12-block pillar: stone pickaxe within 3.5 min | 1.5 min |
+| role.chores | empty bag, forest: stone tools + 64 cobblestone within 15 min, never > 56 away, house and chest untouched | 5 min |
+| role.soak | the same for a full 15 min into the night with natural mobs: also no death, <= 4 model calls | 15 min |
+
 ## Harness additions needed (additive to types.ts)
 - `placedBlocks(box)`: count of positions in box that changed air/replaceable → solid since setup ended (Tester `blockUpdate` tracking, like `protect`).
 - `foodLevel(player)`, `timeOfDay()` via RCON (`data get entity … foodLevel`, `time query daytime`).

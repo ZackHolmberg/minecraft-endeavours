@@ -19,9 +19,11 @@
 - **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned. Strolls at night stay within 10 blocks of the group and 10 blocks from water.
 - **A mob it gave up on** is left alone for 20 s, unless it hurts somebody again.
 
-Nights without armor are still the riskiest part: try a full night outside after changing the guard.
+Nights without armor are still the riskiest part: rerun `role.soak` and `role.night_out` after changing the guard.
 
-Not covered: no eval scenarios for the role yet (the checks were one-off scripts), and several players or bots at once were not tried live. A player who teleports far away isn't found: it only knows where it last saw them.
+18 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
+
+Not covered: several bots at once, iron armor, and a dungeon found underground. A player who teleports far away isn't found: it only knows where it last saw them.
 
 Design note for a standing **role**: a third bot mode next to "idle" and "doing a job". In this mode the bot plays survival alongside the players on its own initiative. It stays near the group, wanders, gathers building blocks, slowly works up the tool ladder, keeps itself fed (and asks for food when it can't), defends the group from mobs the way a dog would, and points out interesting finds. Later roles (`farmer`, `miner`) reuse the same machinery.
 
