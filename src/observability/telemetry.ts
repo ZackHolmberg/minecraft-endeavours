@@ -60,6 +60,9 @@ interface TaskHolder {
   taskId: string;
   startedAt: number;
   firstReplyAt: number | null;
+  /** The model itself has spoken (a quick ack only sets firstReplyAt). */
+  replied: boolean;
+  quickAck: boolean;
   toolCalls: number;
   toolFailures: number;
 }
@@ -263,6 +266,8 @@ export interface TaskCounters {
   taskId: string;
   startedAt: number;
   firstReplyMs: number | null;
+  /** The first line heard was the orchestrator's quick ack, not the model's. */
+  quickAck: boolean;
   toolCalls: number;
   toolFailures: number;
 }
@@ -272,7 +277,7 @@ export function beginTask(bot: string, startedAt: number = Date.now()): string {
   taskSeq += 1;
   const taskId = `${RUN_ID}-${taskSeq}`;
   try {
-    sinkFor(bot).task = { taskId, startedAt, firstReplyAt: null, toolCalls: 0, toolFailures: 0 };
+    sinkFor(bot).task = { taskId, startedAt, firstReplyAt: null, replied: false, quickAck: false, toolCalls: 0, toolFailures: 0 };
   } catch {
     // ignore
   }
@@ -289,6 +294,7 @@ export function endTask(bot: string, taskId: string): TaskCounters | null {
     taskId: t.taskId,
     startedAt: t.startedAt,
     firstReplyMs: t.firstReplyAt !== null ? t.firstReplyAt - t.startedAt : null,
+    quickAck: t.quickAck,
     toolCalls: t.toolCalls,
     toolFailures: t.toolFailures,
   };
@@ -298,15 +304,20 @@ export function currentTaskId(bot: string): string | null {
   return sinks.get(bot)?.task?.taskId ?? null;
 }
 
-/** True once a say/whisper has succeeded during the bot's current task (v2: silent-turn backstop). */
+/** True once the model's own say/whisper has succeeded in the current task (v2: silent-turn backstop); a quick ack doesn't count. */
 export function hasReplied(bot: string): boolean {
-  return sinks.get(bot)?.task?.firstReplyAt != null;
+  return sinks.get(bot)?.task?.replied === true;
 }
 
-/** A say/whisper succeeded: stamps the current task's first-reply time once. */
-export function markReply(bot: string): void {
+/** A say/whisper (or, with `ack`, the orchestrator's quick ack) went out: stamps the current task's first-reply time once. */
+export function markReply(bot: string, opts: { ack?: boolean } = {}): void {
   const t = sinks.get(bot)?.task;
-  if (t && t.firstReplyAt === null) t.firstReplyAt = Date.now();
+  if (!t) return;
+  if (t.firstReplyAt === null) {
+    t.firstReplyAt = Date.now();
+    t.quickAck = opts.ack === true;
+  }
+  if (!opts.ack) t.replied = true;
 }
 
 // ── Routed-chat handoff (event-hooks → backend, same tick) ──────────────────

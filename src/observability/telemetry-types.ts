@@ -60,6 +60,8 @@ export type TelemetryEvent =
       durationMs: number;
       /** Ms from task start to the first successful say/whisper; null if none. */
       firstReplyMs: number | null;
+      /** That first line was an automatic quick ack ("omw", agent/quick-ack.ts), not the model's. Absent = false. */
+      quickAck?: boolean;
       toolCalls: number;
       toolFailures: number;
       inputTokens: number;
