@@ -23,6 +23,16 @@ const { goals } = pathfinderPkg;
 const RETURN_TO = 10;
 const RETURN_FOLLOW_DIST = 6;
 const RETURN_MAX_MS = 3 * 60_000;
+/** The group is out of view: maybe a long way, after dying and waking up at a bed or the spawn point. */
+const SEARCH_MAX_MS = 9 * 60_000;
+/** Closer than this to where they were last seen, the usual search takes over. */
+const SEARCH_NEAR = 32;
+const HOP = 40;
+const HOP_MS = 25_000;
+/** Legs in a row that got nowhere before giving up. */
+const MAX_BAD_HOPS = 4;
+/** Turns tried after a leg that failed, in radians. */
+const DETOURS = [0, 0.8, -0.8, 1.5];
 const WANDER_MAX_MS = 60_000;
 const GUARD_MAX_MS = 60_000;
 const GATHER_MAX_MS = 5 * 60_000;
@@ -35,11 +45,34 @@ const WANDER_WALK_MS = 25_000;
 /** Stopped from outside: the job was cancelled, or the runner's own timeout raised the stop flag. */
 const stoppedFn = (bot: Bot, ctx: ChoreRunContext) => (): boolean => ctx.signal.aborted || getBotState(bot.username)?.cancellation.isRequested() === true;
 
+/** Walk in legs toward where the group was last seen, until somebody comes into view or it is close by. */
+async function walkBack(bot: Bot, to: P3, seen: () => boolean, ctx: ChoreRunContext): Promise<void> {
+  const stopped = stoppedFn(bot, ctx);
+  getBotState(bot.username)?.cancellation.begin();
+  await sleepAbortable(1_500, ctx.signal); // just respawned: the new position takes a moment to arrive
+  const left = (): number => Math.hypot(to.x - bot.entity.position.x, to.z - bot.entity.position.z);
+  let bad = 0;
+  while (!stopped() && !seen() && left() > SEARCH_NEAR && bad < MAX_BAD_HOPS && Date.now() < ctx.deadline - HOP_MS) {
+    const me = bot.entity.position.clone();
+    const before = left();
+    const at = Math.atan2(to.z - me.z, to.x - me.x) + DETOURS[bad]!;
+    const hop = Math.min(HOP, before);
+    const x = Math.round(me.x + Math.cos(at) * hop);
+    const z = Math.round(me.z + Math.sin(at) * hop);
+    ctx.progress(`walking back to the group, ${Math.round(before)} blocks to go`);
+    await navigate(bot, new goals.GoalNearXZ(x, z, 4), { label: "the way back to the group", target: new Vec3(x, me.y, z), timeoutMs: HOP_MS, escape: "none" });
+    bad = left() < before - 8 ? 0 : bad + 1;
+  }
+}
+
 /** Follow the nearest member (or search from where the group was last seen) until close to them, then stop. */
 async function returnToGroup(bot: Bot, view: RoleView, ctx: ChoreRunContext): Promise<StepResult> {
   const a = view.anchor;
   if (a.kind === "none") return ok("nobody to return to");
   const target = a.kind === "group" ? nearestMember(view.obs.self, a.members)!.player : { name: a.name, pos: a.lastSeen };
+  const inView = (): boolean => Boolean(bot.players[target.name]?.entity);
+  if (a.kind === "lost") await walkBack(bot, target.pos, inView, ctx);
+  if (ctx.signal.aborted) return fail("cancelled", "stopped");
   const arrived = new AbortController();
   const relay = (): void => arrived.abort();
   ctx.signal.addEventListener("abort", relay, { once: true });
@@ -139,7 +172,7 @@ export function createChoreWork(bot: Bot, guard: Guard, items: ItemWorker): (cho
       case "tidy":
         return { maxMs: PICKUP_MAX_MS, run: (ctx) => tidy(bot, chore.drops, liveMembers(bot, view)(), ctx) };
       case "return":
-        return { maxMs: RETURN_MAX_MS, run: (ctx) => returnToGroup(bot, view, ctx) };
+        return { maxMs: view.anchor.kind === "lost" ? SEARCH_MAX_MS : RETURN_MAX_MS, run: (ctx) => returnToGroup(bot, view, ctx) };
       case "wander":
         return { maxMs: WANDER_MAX_MS, run: (ctx) => wander(bot, view, ctx) };
     }

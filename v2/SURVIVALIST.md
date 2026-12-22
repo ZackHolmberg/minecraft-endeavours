@@ -12,6 +12,7 @@
 
 - **Shooters** (skeletons, pillagers, witches ...) count as a threat within 12 blocks instead of 8: they fire from outside the smaller radius.
 - **Badly hurt** (below 12) it rests near the group while it heals; at 8 or less it retreats, and runs when standing next to a player doesn't stop the hits.
+- **Out of view of the group** (it died, or they left) it walks in legs to where it last saw them, up to 9 minutes, then searches there.
 - **After asking for food** it waits 20 s for an answer, and drops a chore to pick up food it asked for.
 
 - **Creepers** keep to the player they picked, whoever hits them. The bot hits one until it hisses, and gets clear only if it is the bot the creeper is after.
@@ -20,7 +21,7 @@
 
 Nights without armor are still the riskiest part: try a full night outside after changing the guard.
 
-Not covered: no eval scenarios for the role yet (the checks were one-off scripts), and several players or bots at once were not tried live. The 45 s search for a player who teleports far away finds nobody.
+Not covered: no eval scenarios for the role yet (the checks were one-off scripts), and several players or bots at once were not tried live. A player who teleports far away isn't found: it only knows where it last saw them.
 
 Design note for a standing **role**: a third bot mode next to "idle" and "doing a job". In this mode the bot plays survival alongside the players on its own initiative. It stays near the group, wanders, gathers building blocks, slowly works up the tool ladder, keeps itself fed (and asks for food when it can't), defends the group from mobs the way a dog would, and points out interesting finds. Later roles (`farmer`, `miner`) reuse the same machinery.
 
