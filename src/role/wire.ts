@@ -73,6 +73,7 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
   const night = new NightWatch(bot);
   const look = new LookAround(bot, username);
   bot.on("entityHurt", (entity, source) => {
+    if (source && entity === bot.entity) guard.noteSelfHurt(source);
     if (source && entity?.type === "player" && entity !== bot.entity && entity.username && !bots.has(entity.username)) guard.noteHurt(entity.username, source);
   });
   const ctl = new RoleController({

@@ -6,13 +6,13 @@ import { Vec3 } from "vec3";
 import type { ChoreRunContext } from "../jobs/runner.js";
 import type { StepResult } from "../jobs/types.js";
 import { isDarkHours } from "../skills/auto-behaviors.js";
-import { Swinger } from "../skills/combat.js";
+import { MELEE_DIST, Swinger } from "../skills/combat.js";
 import { customName } from "../skills/kept.js";
 import { ensureMovements, type BotWithPathfinder } from "../skills/pathfinder-config.js";
 import { getBotState } from "../state/index.js";
 import { recordEvent } from "../observability/telemetry.js";
 import { dist3, nearestMember } from "./group.js";
-import { ENGAGE_RADIUS, HurtLog, IgnoreList, SELF_DEFENCE_DIST, chaseOver, decideGuard, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
+import { ENGAGE_RADIUS, HurtLog, IgnoreList, ME, RETREAT_HEALTH, SELF_DEFENCE_DIST, SELF_HURT_RADIUS, chaseDist, chaseOver, decideGuard, shoots, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
 import type { P3, SeenPlayer } from "./types.js";
 
 const { goals } = pathfinderPkg;
@@ -53,6 +53,15 @@ export class Guard {
     this.hurts.note({ attackerId: attacker.id, victim, at: Date.now() });
   }
 
+  noteSelfHurt(attacker: Entity): void {
+    if (attacker.type !== "player" && attacker !== this.bot.entity) this.hurts.note({ attackerId: attacker.id, victim: ME, at: Date.now() });
+  }
+
+  /** Where the players are this moment: what the caller holds may be a few seconds old. */
+  private livePos(members: readonly SeenPlayer[]): SeenPlayer[] {
+    return members.map((m) => ({ ...m, pos: this.bot.players[m.name]?.entity?.position ?? m.pos }));
+  }
+
   private mobs(members: readonly { pos: P3 }[]): MobInfo[] {
     const bot = this.bot;
     const me = bot.entity.position;
@@ -60,7 +69,7 @@ export class Guard {
     const out: MobInfo[] = [];
     for (const e of Object.values(bot.entities)) {
       if (!e?.position || e === bot.entity || e.type === "player" || e.isValid === false) continue;
-      if (!(e.kind ?? "").toLowerCase().includes("hostile") || me.distanceTo(e.position) > ENGAGE_RADIUS) continue;
+      if (!(e.kind ?? "").toLowerCase().includes("hostile") || me.distanceTo(e.position) > SELF_HURT_RADIUS) continue;
       const at = eye(e.position, (e.height ?? 1.6) * 0.7);
       out.push({
         id: e.id,
@@ -68,6 +77,8 @@ export class Guard {
         hostile: true,
         pos: { x: e.position.x, y: e.position.y, z: e.position.z },
         kept: customName(bot, e) !== null || Boolean((e as Entity & { vehicle?: unknown }).vehicle),
+        trident: (e.heldItem ?? e.equipment?.[0])?.name === "trident",
+        inWater: bot.blockAt(e.position, false)?.name === "water",
         seen: clearLine(blockAt, eye(me, 1.5), at) || members.some((m) => dist3(m.pos, e.position) <= ENGAGE_RADIUS && clearLine(blockAt, eye(m.pos, 1.5), at)),
       });
     }
@@ -88,7 +99,7 @@ export class Guard {
       mobs: this.mobs(live),
       hurts: this.hurts.recent(now),
       daytime: !isDarkHours((bot as { time?: { timeOfDay?: number } }).time?.timeOfDay),
-      ignore: (id) => this.ignored.has(id, now),
+      ignore: (id, hurtAt) => this.ignored.has(id, now, hurtAt),
     };
     return decideGuard(view);
   }
@@ -114,11 +125,12 @@ export class Guard {
         }
         quietSince = 0;
         ctx.progress(`${act.kind === "fight" ? "fighting" : "getting away from"} a ${act.mob.name}`);
-        if (act.kind === "flee") await this.fallBack(act.mob, members, stopped);
+        if (act.kind === "flee") await this.fallBack(act.mob, () => this.livePos(members()), stopped);
         else {
           const token = state?.currentTool.begin("attack", act.mob.name); // keeps the defend reflex from swinging too
           try {
-            if (await this.fight(act.mob, act.protect, members, stopped)) kills.push(act.mob.name);
+            if (await this.fight(act.mob, act.protect, () => this.livePos(members()), stopped)) kills.push(act.mob.name);
+            else await sleep(TICK_MS * 2); // whatever ended it, never a tight loop
           } finally {
             state?.currentTool.end(token);
           }
@@ -153,13 +165,12 @@ export class Guard {
     let following = false;
     let lastDist = bot.entity.position.distanceTo(target.position);
     const follow = (): void => {
-      if (!following) bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+      if (!following) bot.pathfinder.setGoal(new goals.GoalFollow(target, creeper ? 2 : MELEE_DIST), true);
       following = true;
     };
-    const giveUp = (why: string): false => {
+    const giveUp = (why: string): void => {
       console.log(`[${bot.username}] guard: leaving the ${mob.name} (${why})`);
       this.ignored.add(mob.id, Date.now() + IGNORE_MS);
-      return false;
     };
     follow();
     try {
@@ -170,10 +181,14 @@ export class Guard {
           if (killed) recordEvent(bot.username, { kind: "reflex", reflex: "defend", detail: `guard: killed ${mob.name} in ${swings} swing(s)` });
           return killed;
         }
-        if (bot.health <= 6) return false; // `decide` turns this into a retreat
+        if (bot.health <= RETREAT_HEALTH) return false; // `decide` turns this into a retreat
         const guarded = protect ? members().find((m) => m.name === protect)?.pos : undefined;
         const anchor = guarded ?? nearestMember(bot.entity.position, members())?.player.pos ?? home;
-        if (chaseOver(live.position, anchor, Date.now() - progressAt, guarded ? undefined : SELF_DEFENCE_DIST)) return giveUp(`chased far enough, ${swings} swing(s)`);
+        if (chaseOver(live.position, anchor, Date.now() - progressAt, guarded ? chaseDist(mob.name) : SELF_DEFENCE_DIST)) {
+          giveUp(`chased far enough, ${swings} swing(s)`);
+          if (shoots(mob.name)) await this.fallBack(mob, members, stopped); // it carries on shooting: don't stand there
+          return false;
+        }
         lastDist = bot.entity.position.distanceTo(live.position);
         if (await swing.tryHit(live)) {
           swings += 1;

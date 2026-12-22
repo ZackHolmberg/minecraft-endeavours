@@ -1,6 +1,6 @@
 # Survivalist role
 
-**Status:** all six slices are built and were tested live on the test server, one bot and one test player (branch `v2-survivalist`). What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
+**Status:** all six slices are built and were tested live on the test server, one bot and one test player (branch `v2-survivalist`). Not built: the optional rescue rule, the shared `Role` interface, and the farmer and miner under *Later roles*. What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
 
 - **No drops picked up while wandering**, only food after it asked for some: a dropped item may be somebody's.
 - **No shield** on the tool ladder, and **no apples** from leaves; berries are the last resort for food.
@@ -10,7 +10,14 @@
 - **At night** it goes in when all players in reach are in a building; with someone still outside it stays with them.
 - `attack` by kind ("cow") now passes over named, leashed, boated and baby animals for requested attacks too; naming the pet still works.
 
-Not covered: no eval scenarios for the role yet (the checks were one-off scripts), several players or bots at once were not tried live, and the 45 s search for a player who teleports far away finds nobody.
+- **Shooters** (skeletons, pillagers, witches ...) count as a threat within 12 blocks instead of 8: they fire from outside the smaller radius.
+
+- **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned.
+- **A mob it gave up on** is left alone for 20 s, unless it hurts somebody again.
+
+Nights without armor are still the riskiest part: try a full night outside after changing the guard.
+
+Not covered: no eval scenarios for the role yet (the checks were one-off scripts), and several players or bots at once were not tried live. The 45 s search for a player who teleports far away finds nobody.
 
 Design note for a standing **role**: a third bot mode next to "idle" and "doing a job". In this mode the bot plays survival alongside the players on its own initiative. It stays near the group, wanders, gathers building blocks, slowly works up the tool ladder, keeps itself fed (and asks for food when it can't), defends the group from mobs the way a dog would, and points out interesting finds. Later roles (`farmer`, `miner`) reuse the same machinery.
 
@@ -53,7 +60,7 @@ Every trigger is gated on the **bot's own distance to the mob first**. The bot n
 
 | Check | Rule |
 |---|---|
-| **Engage radius** (from the bot) | Mob within **~12 blocks of the bot**. Outside that nothing triggers, `entityHurt` included. |
+| **Engage radius** (from the bot) | Mob within **~16 blocks of the bot** (20 for one that is hurting the bot itself). Outside that nothing triggers, `entityHurt` included. |
 | **Who it protects** | Inside that radius: a hostile within ~8 blocks of a group member or of the bot, or one that just hurt a player (`entityHurt` with a source). The one that hurt a player wins over one that's only nearby. |
 | **Chase cap** | Stop after ~12 blocks from the protected player, or after ~10 s, then go back to the chore. |
 | **Retreat** | Health ≤ 6: move toward the players. |

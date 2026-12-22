@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ENGAGE_RADIUS, HURT_MEMORY_MS, HurtLog, IgnoreList, chaseOver, decideGuard, type GuardView, type MobInfo } from "./guard.js";
+import { ENGAGE_RADIUS, HURT_MEMORY_MS, HurtLog, IgnoreList, ME, SELF_HURT_RADIUS, SHOOTER_RADIUS, chaseDist, chaseOver, decideGuard, type GuardView, type MobInfo } from "./guard.js";
 
 const P = (x: number, z = 0, y = 64) => ({ x, y, z });
 const mob = (name: string, x: number, over: Partial<MobInfo> = {}): MobInfo => ({ id: x, name, hostile: true, pos: P(x), kept: false, seen: true, ...over });
@@ -10,6 +10,12 @@ describe("decideGuard", () => {
     expect(decideGuard(view([mob("zombie", 10)]))).toMatchObject({ kind: "fight", protect: "Alex" });
     expect(decideGuard(view([mob("zombie", 5)], { members: [] }))).toMatchObject({ kind: "fight", protect: null });
     expect(decideGuard(view([mob("zombie", -11)]))).toBeNull(); // 17 from Alex, 11 from the bot
+  });
+
+  it("takes on a shooter from further off", () => {
+    expect(decideGuard(view([mob("skeleton", 11)], { members: [] }))).toMatchObject({ kind: "fight" });
+    expect(decideGuard(view([mob("zombie", 11)], { members: [] }))).toBeNull();
+    expect(decideGuard(view([mob("skeleton", ENGAGE_RADIUS + 1)], { members: [] }))).toBeNull();
   });
 
   it("is gated on its own distance, even when the mob is hitting a player", () => {
@@ -42,16 +48,42 @@ describe("decideGuard", () => {
     expect(decideGuard(view([mob("zombie", 2)], { health: 6 }))).toMatchObject({ kind: "flee" });
   });
 
+  it("answers a mob that is hurting the bot itself, from further off than it would pick a fight", () => {
+    const shot = [{ attackerId: 16, victim: ME, at: 99_000 }];
+    expect(decideGuard(view([mob("skeleton", 16)], { members: [] }))).toBeNull();
+    expect(decideGuard(view([mob("skeleton", 16)], { members: [], hurts: shot }))).toMatchObject({ kind: "fight", protect: null, why: "it hurt me" });
+    expect(decideGuard(view([mob("skeleton", SELF_HURT_RADIUS + 1)], { members: [], hurts: [{ ...shot[0]!, attackerId: SELF_HURT_RADIUS + 1 }] }))).toBeNull();
+  });
+
+  it("gets away from a thrown trident, and doesn't swim after drowned", () => {
+    expect(decideGuard(view([mob("drowned", 10, { trident: true, inWater: true })], { members: [] }))).toMatchObject({ kind: "flee" });
+    expect(decideGuard(view([mob("drowned", 3, { trident: true })]))).toMatchObject({ kind: "fight" });
+    expect(decideGuard(view([mob("drowned", 3, { trident: true })], { health: 12 }))).toMatchObject({ kind: "flee" });
+    const atAlex = [{ attackerId: 8, victim: "Alex", at: 100_000 }];
+    expect(decideGuard(view([mob("drowned", 8, { trident: true })], { hurts: atAlex }))).toMatchObject({ kind: "fight", protect: "Alex" });
+    expect(decideGuard(view([mob("drowned", 7, { inWater: true })]))).toBeNull();
+    expect(decideGuard(view([mob("drowned", 3, { inWater: true })]))).toMatchObject({ kind: "fight" });
+  });
+
   it("leaves fliers alone until they are in reach, and drops a mob it gave up on unless it hurts someone", () => {
     expect(decideGuard(view([mob("phantom", 8)]))).toBeNull();
     expect(decideGuard(view([mob("phantom", 3)]))).not.toBeNull();
-    const ignore = () => true;
+    const list = new IgnoreList();
+    list.add(5, 120_000, 99_000);
+    const ignore = (id: number, hurtAt?: number) => list.has(id, 100_000, hurtAt);
     expect(decideGuard(view([mob("zombie", 5)], { ignore }))).toBeNull();
+    // the hurt that started the fight it gave up on is no reason to start over at once
+    expect(decideGuard(view([mob("zombie", 5)], { ignore, hurts: [{ attackerId: 5, victim: "Alex", at: 98_500 }] }))).toBeNull();
     expect(decideGuard(view([mob("zombie", 5)], { ignore, hurts: [{ attackerId: 5, victim: "Alex", at: 100_000 }] }))).not.toBeNull();
   });
 });
 
 describe("guard bookkeeping", () => {
+  it("gives a shooter it takes on room to back away", () => {
+    expect(chaseOver(P(SHOOTER_RADIUS + 4), P(0), 0, chaseDist("skeleton"))).toBe(false);
+    expect(chaseOver(P(SHOOTER_RADIUS + 4), P(0), 0, chaseDist("zombie"))).toBe(true);
+  });
+
   it("breaks off a chase by distance or by time without a blow", () => {
     expect(chaseOver(P(11), P(0), 0)).toBe(false);
     expect(chaseOver(P(13), P(0), 0)).toBe(true);
