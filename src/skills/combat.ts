@@ -11,6 +11,8 @@ import { ensureMovements, type BotWithPathfinder } from "./pathfinder-config.js"
 import type { SkillResult } from "./types.js";
 
 const ATTACK_REACH = 3;
+/** How close to walk up: the goal counts whole cells, so 2 can end just out of reach of something that stands still. */
+export const MELEE_DIST = 1;
 const ATTACK_TICK_MS = 100;
 /** Hard ceiling on one attack call so an unreachable target can't pin the turn. */
 const ATTACK_MAX_MS = 90_000;
@@ -45,13 +47,12 @@ export function swingCooldownMs(heldName: string | undefined): number {
 
 
 /** A fully charged sword swing sweeps everything next to the target. */
-const SWEEP_RADIUS = 3;
-/** Swing interval that never reaches the charge a sweep needs (0.9 of ~625 ms). */
-const NO_SWEEP_MS = 500;
+const SWEEP_RADIUS = 4;
 
 /**
- * Paced melee that never sweeps: with anyone or anything but another monster next to the target, the blow lands
- * before the sword is fully charged. Shared by the role's guard and hunting (the caller does the moving).
+ * Paced melee that never sweeps: with anyone or anything but another monster next to the target, the blow is a sprint
+ * hit (full damage and more knockback, but no sweep). Swinging early instead doesn't work: blows within half a second
+ * of the last one are ignored, and a sword sweeps from 0.56 s. Shared by the role's guard and hunting (the caller does the moving).
  */
 export class Swinger {
   private last = 0;
@@ -62,6 +63,11 @@ export class Swinger {
     if (w && this.bot.heldItem?.type !== w.type) await this.bot.equip(w, "hand").catch(() => {});
   }
 
+  /** The weapon has recovered from the last blow. */
+  ready(): boolean {
+    return Date.now() - this.last >= swingCooldownMs(this.bot.heldItem?.name);
+  }
+
   private bystanderNear(target: Entity): boolean {
     const bot = this.bot;
     return Object.values(bot.entities).some(
@@ -69,21 +75,20 @@ export class Swinger {
     );
   }
 
-  /** Hit `target` if it is in reach and the weapon is ready. True when a blow was struck. */
-  async tryHit(target: Entity): Promise<boolean> {
+  /** Hit `target` if it is in reach and the weapon is ready; `push` for the extra knockback. True when a blow was struck. */
+  async tryHit(target: Entity, push = false): Promise<boolean> {
     const bot = this.bot;
     if (bot.entity.position.distanceTo(target.position) > ATTACK_REACH) return false;
     const now = Date.now();
     const held = bot.heldItem?.name;
-    const wait = swingCooldownMs(held);
-    const careful = held?.endsWith("_sword") === true && this.bystanderNear(target);
-    if (careful && now - this.last > wait * 0.85) {
-      bot.swingArm("right"); // spend the full charge on air, then strike before it is back
-      this.last = now;
-      return false;
-    }
-    if (now - this.last < (careful ? NO_SWEEP_MS : wait)) return false;
+    if (now - this.last < swingCooldownMs(held)) return false;
+    const sprint = push || (held?.endsWith("_sword") === true && this.bystanderNear(target));
     await bot.lookAt(target.position.offset(0, (target.height ?? 1.6) * 0.8, 0), true).catch(() => {});
+    if (sprint) {
+      // off and on again: the server drops the sprint after every sprint hit without telling us
+      bot.setControlState("sprint", false);
+      bot.setControlState("sprint", true);
+    }
     bot.attack(target);
     this.last = now;
     return true;
@@ -128,7 +133,7 @@ export async function attack(bot: Bot, { entity }: AttackParams): Promise<SkillR
     }
   }
 
-  pBot.pathfinder.setGoal(new goals.GoalFollow(target, ATTACK_REACH - 1), true);
+  pBot.pathfinder.setGoal(new goals.GoalFollow(target, MELEE_DIST), true);
 
   const isPlayerTarget = target.type === "player";
   const cooldownMs = swingCooldownMs(bot.heldItem?.name);

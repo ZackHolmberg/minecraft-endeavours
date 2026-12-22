@@ -8,7 +8,7 @@ import type { Entity } from "prismarine-entity";
 import { Vec3 } from "vec3";
 import { HUNTED_MOBS } from "../planner/knowledge/mobs.js";
 import { getBotState } from "../state/index.js";
-import { Swinger } from "./combat.js";
+import { MELEE_DIST, Swinger } from "./combat.js";
 import { pickUpNearby } from "./inventory.js";
 import { isKept } from "./kept.js";
 import { ensureMovements, type BotWithPathfinder } from "./pathfinder-config.js";
@@ -127,7 +127,7 @@ export async function hunt(bot: Bot, { kinds, maxDist, exclude, enough }: HuntPa
     if (!target) break;
     const name = target.name ?? "animal";
     await swing.arm();
-    pBot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true);
+    pBot.pathfinder.setGoal(new goals.GoalFollow(target, MELEE_DIST), true);
     let last = Date.now();
     let where = target.position.clone();
     let hits = 0;
