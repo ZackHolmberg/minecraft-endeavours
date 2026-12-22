@@ -15,7 +15,7 @@ import { loadSites } from "./scout.js";
 import { collectMetrics, readEvents, taskState } from "./telemetry.js";
 import { Tester } from "./tester.js";
 import { hasPristine, restorePristine } from "./world.js";
-import type { CheckResult, Scenario, ScenarioResult, Vec3 } from "./types.js";
+import type { CheckResult, Scenario, ScenarioResult, Suite, Vec3 } from "./types.js";
 
 const POLL_MS = 5000;
 const INFLIGHT_WAIT_MS = 60_000;
@@ -30,7 +30,7 @@ interface Args {
   noReset: boolean;
   /** Debug: multiply every scenario timeout (e.g. 0.1 to exercise the timeout path). */
   timeoutScale: number;
-  suite: "core" | "stretch" | "all";
+  suite: Suite | "all";
   suiteExplicit: boolean;
   /** reset -> setup -> check only; no bot, no Haiku. */
   dry: boolean;
@@ -51,7 +51,7 @@ function parseArgs(argv: string[]): Args {
     else if (f === "--no-reset") a.noReset = true;
     else if (f === "--suite") {
       const v2 = v();
-      if (v2 !== "core" && v2 !== "stretch" && v2 !== "all") throw new Error("--suite core|stretch|all");
+      if (v2 !== "core" && v2 !== "stretch" && v2 !== "role" && v2 !== "all") throw new Error("--suite core|stretch|role|all");
       a.suite = v2;
       a.suiteExplicit = true;
     } else if (f === "--dry") a.dry = true;

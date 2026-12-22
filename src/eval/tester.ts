@@ -144,6 +144,18 @@ export class Tester {
     };
   }
 
+  /** Another player on the same server (it only stands there). */
+  companion(username: string): Tester {
+    return new Tester(this.host, this.port, this.version, username, this.botName, false);
+  }
+
+  /** Get into the bed at pos (must be within reach). Throws when the server refuses. */
+  async sleepIn(pos: V): Promise<void> {
+    const bed = this.bot?.blockAt(new Vec3(pos.x, pos.y, pos.z));
+    if (!this.bot || !bed) throw new Error("no bed there");
+    await this.bot.sleep(bed);
+  }
+
   say(msg: string): void {
     this.bot?.chat(msg);
   }

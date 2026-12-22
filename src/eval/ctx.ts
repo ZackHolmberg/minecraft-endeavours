@@ -7,6 +7,7 @@ import type { Box, ScenarioCtx, Vec3 } from "./types.js";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const mc = (id: string) => (id.includes(":") ? id : `minecraft:${id}`);
+const LOGIN_GAP_MS = 5_500;
 const fmt = (n: number) => (Number.isInteger(n) ? n + 0.5 : n);
 
 export interface ProtectedBox {
@@ -52,6 +53,23 @@ export class EvalContext implements ScenarioCtx {
 
   dispose(): void {
     this.offBlock();
+    for (const c of this.companions) c.end();
+  }
+  private readonly companions: Tester[] = [];
+
+  async addPlayer(name: string, pos: Vec3): Promise<void> {
+    const c = this.t.companion(name);
+    this.companions.push(c);
+    await sleep(LOGIN_GAP_MS); // Paper throttles logins from one address
+    await c.connect();
+    await this.rcon(`gamemode creative ${name}`);
+    await this.tp(name, pos);
+  }
+  testerSleep(bed: Vec3): Promise<void> {
+    return this.t.sleepIn(bed);
+  }
+  events(kind: string): ReadonlyArray<Record<string, unknown>> {
+    return readEvents(this.eventsPath).filter((e) => e.kind === kind) as unknown as Array<Record<string, unknown>>;
   }
 
   // ── raw ──

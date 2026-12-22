@@ -23,6 +23,7 @@ export interface Box {
 }
 
 export type Tier = 1 | 2 | 3 | 4;
+export type Suite = "core" | "stretch" | "role";
 
 export type Category =
   | "gather"
@@ -37,7 +38,8 @@ export type Category =
   | "progression"
   | "conversation"
   | "interrupt"
-  | "creative";
+  | "creative"
+  | "role";
 
 /** Named, pre-scouted locations in the fixed-seed test world (src/eval/sites.json). */
 export type SiteName = "forest" | "plains" | "plains2" | "hills" | "cave" | "village" | "spawn";
@@ -65,8 +67,8 @@ export interface Scenario {
   gameMode?: "survival" | "creative";
   /** Pillar-jumping is a violation unless the task needs it (default false). */
   pillarAllowed?: boolean;
-  /** "core" runs every slice (default); "stretch" is tier-4, run at milestones (runner --suite). */
-  suite?: "core" | "stretch";
+  /** "core" runs every slice (default); "stretch" is tier-4, run at milestones; "role" is the standing role (runner --suite). */
+  suite?: Suite;
   /** Bot chat lines above this count = chat-spam violation (default 8). */
   maxBotChats?: number;
   /** World/inventory setup after the standard reset. Register player builds with ctx.protect(). */
@@ -119,6 +121,13 @@ export interface ScenarioCtx {
    * (default 8000). Also resolves early if the scenario check passes. Honors signal.
    */
   waitForDone(opts?: { quietMs?: number; since?: number }): Promise<void>;
+
+  /** (eval-harness addition) Another human joins and stands at pos; leaves when the scenario ends. */
+  addPlayer(name: string, pos: Vec3): Promise<void>;
+  /** (eval-harness addition) The Tester gets into the bed at pos (stand it next to the bed first). */
+  testerSleep(bed: Vec3): Promise<void>;
+  /** (eval-harness addition) The bot's telemetry events of this kind so far. */
+  events(kind: string): ReadonlyArray<Record<string, unknown>>;
 
   // ── state queries ─────────────────────────────────────────────────
   /** Item id without "minecraft:" → total count, incl. armor/offhand slots. */

@@ -1,4 +1,4 @@
-import type { Scenario } from "../types.js";
+import type { Scenario, Suite } from "../types.js";
 import { groups } from "./groups.js";
 import { polishC } from "./polish-c.js";
 import { polishD } from "./polish-d.js";
@@ -14,8 +14,8 @@ export const scenarios: Scenario[] = [...tier1, ...tier2, ...tier3, ...groups, .
 
 const globToRe = (g: string) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
 
-/** Comma-separated globs over scenario ids ("t1.*,t2.door_house"), filtered by suite (default core; "all" = both). */
-export function selectScenarios(only?: string, suite: "core" | "stretch" | "all" = "core"): Scenario[] {
+/** Comma-separated globs over scenario ids ("t1.*,t2.door_house"), filtered by suite (default core; "all" = every suite). */
+export function selectScenarios(only?: string, suite: Suite | "all" = "core"): Scenario[] {
   const inSuite = scenarios.filter((s) => suite === "all" || (s.suite ?? "core") === suite);
   if (!only) return inSuite;
   const res = only.split(",").map((s) => globToRe(s.trim()));
