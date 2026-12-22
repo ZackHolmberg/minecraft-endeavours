@@ -162,7 +162,8 @@ export function createChoreWork(bot: Bot, guard: Guard, items: ItemWorker): (cho
       case "food": {
         const members = liveMembers(bot, view);
         const at = (): P3[] => members().map((m) => m.pos);
-        return { maxMs: GATHER_MAX_MS, run: (ctx) => (chore.kind === "food" ? items.feed(at, ctx) : items.run(chore.goals ?? [], at, ctx)) };
+        // apples take a while to find: only once the players have been asked
+        return { maxMs: GATHER_MAX_MS, run: (ctx) => (chore.kind === "food" ? items.feed(at, ctx, view.askedForFood) : items.run(chore.goals ?? [], at, ctx)) };
       }
       case "pickup":
         return { maxMs: PICKUP_MAX_MS, run: (ctx) => pickUp(bot, chore.at, ctx) };

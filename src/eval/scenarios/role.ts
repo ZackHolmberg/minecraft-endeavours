@@ -721,4 +721,40 @@ const rescue: Scenario = {
   },
 };
 
-export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor, rescue].map(fresh);
+const apples: Scenario = {
+  ...base,
+  id: "role.apples",
+  title: "Hungry, nothing to hunt, nobody answers: goes through wild oak leaves (not a hedge) and eats the apple",
+  timeoutMs: 7 * MIN,
+  site: "plains",
+  async setup(ctx) {
+    await kit(ctx, false);
+    await noAnimals(ctx);
+    for (const [dx, dz] of [[9, 0], [10, 6], [-9, 4]] as const) {
+      const p = await near(ctx, ctx.tester, dx, dz);
+      await ctx.rcon(`place feature minecraft:oak ${p.x} ${p.y} ${p.z}`);
+    }
+    const h = await near(ctx, ctx.tester, 6, -8);
+    for (let i = 0; i < 3; i++) await placeProtected(ctx, { ...h, x: h.x + i }, "oak_leaves[persistent=true]", "hedge");
+    ctx.scratch.hedge = h;
+    await starve(ctx, 6);
+  },
+  async run(ctx) {
+    if (!(await roleOn(ctx))) return;
+    const g = await ctx.position(ctx.tester);
+    const area = around({ x: Math.floor(g.x), y: Math.floor(g.y), z: Math.floor(g.z) }, 14, -2, 12);
+    const leaves0 = await ctx.countBlocks(area, "oak_leaves");
+    const f0 = await ctx.foodLevel(ctx.bot);
+    let gone = 0;
+    const picked = await until(ctx, 5 * MIN, async () => { await ctx.sleep(1000); gone = leaves0 - (await ctx.countBlocks(area, "oak_leaves")); return gone >= 8; });
+    // one leaf in 200 has an apple: help luck along
+    const p = await ctx.position(ctx.bot);
+    if (picked !== null) await ctx.rcon(`summon item ${p.x + 1.5} ${p.y + 1} ${p.z} {Item:{id:"minecraft:apple",count:1}}`);
+    const ate = picked === null ? null : await until(ctx, 60_000, async () => (await ctx.foodLevel(ctx.bot)) > f0);
+    const h = ctx.scratch.hedge as Vec3;
+    const hedge = await ctx.countBlocks({ min: h, max: { ...h, x: h.x + 2 } }, "oak_leaves");
+    verdict(ctx, [picked !== null, picked === null ? `only ${gone} leaves` : `${gone} leaves after ${picked.toFixed(0)}s`], [roleEvents(ctx, "hungry") === 1, "asked first"], [ate !== null, ate === null ? "didn't eat the apple" : `ate it ${ate.toFixed(0)}s later`], [hedge === 3, `${hedge}/3 of the hedge left`]);
+  },
+};
+
+export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor, rescue, apples].map(fresh);

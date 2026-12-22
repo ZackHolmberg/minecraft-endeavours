@@ -189,7 +189,7 @@ A standing role (`setRole`, design and limits in [v2/SURVIVALIST.md](v2/SURVIVAL
 | `sleep` / `inside` | a player is in bed / all players are in a building at night | sleep in a free bed (or its own, taken along again) / stand in the same room until morning |
 | `pickup` | it asked for food and some lies within 16 blocks (pre-empts the chores below; after asking it waits 20 s for an answer) | walk onto it |
 | `tidy` | < 6 free slots | throw out surplus its own chores brought in |
-| `food` / `cook` | nothing to eat, or food <= 12 / 2+ raw meat held | hunt and cook (raw when food <= 8), then berries |
+| `food` / `cook` | nothing to eat, or food <= 12 / 2+ raw meat held | hunt and cook (raw when food <= 8), then berries, then, once it has asked for food, apples from wild oak leaves |
 | `gather` | next rung: stone tools, iron tools, shield, iron armor, 64 cobblestone / 16 logs / 32 dirt | plan with `bounded`, inside `role/bounds.ts` (32-block leash, 16 around a base, off buildings, <= 10 deep, only exposed ore unless the group is underground); no chests, no foreign furnaces |
 | `wander` | otherwise | a natural spot 5-20 blocks from the group |
 

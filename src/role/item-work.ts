@@ -14,6 +14,7 @@ import type { Goal } from "../planner/types.js";
 import { huntableCounts } from "../skills/hunting.js";
 import { isCraftedBlockName } from "../skills/structure-guard.js";
 import { loadJson, memoryFileFor, saveJsonAtomic } from "../state/persist.js";
+import { pickApples } from "./apples.js";
 import { boundsExclude } from "./bounds.js";
 import { pickBerries } from "./berries.js";
 import { SOFT_RADIUS } from "./group.js";
@@ -70,8 +71,8 @@ export class ItemWorker {
     return this.pursue(goals, await this.bounds(members), ctx);
   }
 
-  /** Hunt something and cook it; eaten raw when hungry (or when cooking doesn't work out here). Berries as a last resort. */
-  async feed(members: () => readonly P3[], ctx: ChoreRunContext): Promise<StepResult> {
+  /** Hunt something and cook it; eaten raw when hungry (or when cooking doesn't work out here). Then berries; apples from oak leaves (slow) only with `apples`. */
+  async feed(members: () => readonly P3[], ctx: ChoreRunContext, apples = false): Promise<StepResult> {
     const bot = this.bot;
     const exclude = await this.bounds(members);
     const animals = Object.entries(huntableCounts(bot, HUNT_RADIUS, exclude)).sort((a, b) => a[1].nearest - b[1].nearest);
@@ -88,8 +89,11 @@ export class ItemWorker {
       last = await this.pursue([{ item: raw, count: held(raw) + n }], exclude, ctx);
       if (last.ok || held(raw) > 0) return { ok: true, detail: `got ${held(raw)} raw ${raw}` };
     }
-    const berries = ctx.signal.aborted ? 0 : await pickBerries(bot, exclude, () => ctx.signal.aborted || Date.now() > ctx.deadline);
-    return berries > 0 ? { ok: true, detail: `picked ${berries} berries` } : last;
+    const stopped = (): boolean => ctx.signal.aborted || Date.now() > ctx.deadline;
+    const berries = stopped() ? 0 : await pickBerries(bot, exclude, stopped);
+    if (berries > 0) return { ok: true, detail: `picked ${berries} berries` };
+    const found = apples && !stopped() ? await pickApples(bot, exclude, stopped) : 0;
+    return found > 0 ? { ok: true, detail: `found ${found} apple(s)` } : last;
   }
 
   private async bounds(members: () => readonly P3[]): Promise<ExcludeFn> {
