@@ -15,11 +15,12 @@ describe("itemNeeds", () => {
     const stone = { stone_pickaxe: 1, stone_sword: 1, stone_axe: 1 };
     expect(labels(stone)).toEqual(["iron", "stock:cobblestone", "stock:#log", "stock:dirt"]);
     expect(itemNeeds({ ...stone, iron_pickaxe: 1 }, 20)[0]!.goals).toEqual([{ item: "iron_sword", count: 1 }]);
-    expect(itemNeeds({ ...stone, diamond_pickaxe: 1, iron_sword: 1 }, 20)[0]!.goals).toEqual([{ item: "iron_chestplate", count: 1 }]);
+    expect(itemNeeds({ ...stone, diamond_pickaxe: 1, iron_sword: 1 }, 20)[0]!.goals).toEqual([{ item: "shield", count: 1 }]);
+    expect(itemNeeds({ ...stone, diamond_pickaxe: 1, iron_sword: 1, shield: 1 }, 20)[0]!.goals).toEqual([{ item: "iron_chestplate", count: 1 }]);
     expect(itemNeeds({ stone_pickaxe: 1, iron_sword: 1 }, 20)[0]).toMatchObject({ label: "making a stone axe" });
   });
   it("refills a stock only once it has dropped well below the target, any wood counts, and never into a full bag", () => {
-    const kit = { diamond_pickaxe: 1, diamond_sword: 1, diamond_axe: 1, diamond_chestplate: 1, diamond_leggings: 1, diamond_helmet: 1, diamond_boots: 1 };
+    const kit = { shield: 1, diamond_pickaxe: 1, diamond_sword: 1, diamond_axe: 1, diamond_chestplate: 1, diamond_leggings: 1, diamond_helmet: 1, diamond_boots: 1 };
     expect(labels({ ...kit, cobblestone: 48, oak_log: 6, birch_log: 6, dirt: 24 })).toEqual([]);
     expect(labels({ ...kit, cobblestone: 47, oak_log: 11, dirt: 24 })).toEqual(["stock:cobblestone", "stock:#log"]);
     expect(labels(kit, 3)).toEqual([]);

@@ -78,6 +78,8 @@ All start with "come hang out with us and do your own thing". The bot carries st
 | role.notice | quiet about a buried diamond; a spawner in sight mentioned exactly once | 1.5 min |
 | role.food_hunt | food 6, no food held, 5 cows: eats; named cow and calf live, >= 2 of the herd left | 1.5 min |
 | role.food_ask | food 6, no animals: asks once, eats the bread tossed to it | 2 min |
+| role.armor | iron tools + 25 ingots: shield made, all four iron pieces worn within 8 min | 3.5 min |
+| role.shield | two zombies: blocks at least one blow; then a lit creeper 3 blocks away: alive | 15 s |
 | role.iron | ore outcrop 14 blocks off: iron pickaxe within 6 min | 2 min |
 | role.night | goes in, shuts the door, sleeps when the Tester does, gets up | 30 s |
 | role.high_ground | Tester on a 12-block pillar: stone pickaxe within 3.5 min | 1.5 min |

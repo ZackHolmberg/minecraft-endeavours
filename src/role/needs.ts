@@ -62,6 +62,7 @@ export function itemNeeds(inv: Readonly<Record<string, number>>, freeSlots: numb
     const iron: Array<readonly [string, string]> = [];
     if (best(inv, "pickaxe") < IRON) iron.push(["iron_pickaxe", "an iron pickaxe"]);
     if (best(inv, "sword") < IRON) iron.push(["iron_sword", "an iron sword"]);
+    if (!inv["shield"]) iron.push(["shield", "a shield"]);
     for (const [part, label] of ARMOR) if (best(inv, part) < IRON) iron.push([`iron_${part}`, label]);
     const next = iron[0];
     if (next) out.push({ key: "iron", label: `making ${next[1]}`, goals: [{ item: next[0], count: 1 }] });

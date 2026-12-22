@@ -65,7 +65,12 @@ export class Swinger {
 
   /** The weapon has recovered from the last blow. */
   ready(): boolean {
-    return Date.now() - this.last >= swingCooldownMs(this.bot.heldItem?.name);
+    return this.readyIn() <= 0;
+  }
+
+  /** Milliseconds until it has. */
+  readyIn(): number {
+    return swingCooldownMs(this.bot.heldItem?.name) - (Date.now() - this.last);
   }
 
   private bystanderNear(target: Entity): boolean {

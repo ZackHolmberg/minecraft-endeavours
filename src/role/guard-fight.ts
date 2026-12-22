@@ -14,6 +14,7 @@ import { recordEvent } from "../observability/telemetry.js";
 import { dist3, nearestMember } from "./group.js";
 import { ENGAGE_RADIUS, HurtLog, IgnoreList, ME, RETREAT_HEALTH, SELF_DEFENCE_DIST, SELF_HURT_RADIUS, chaseDist, chaseOver, decideGuard, shoots, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
 import { pickRetreat } from "./retreat.js";
+import { RAISE_WORTH_MS, Shield } from "./shield.js";
 import type { P3, SeenPlayer } from "./types.js";
 
 const { goals } = pathfinderPkg;
@@ -33,6 +34,9 @@ const IGNORE_MS = 20_000;
 const CREEPER_BACKOFF_MS = 4_000;
 const CREEPER_SAFE = 7.5;
 const CREEPER_TARGET_DIST = 4;
+/** Still this close with the fuse this far gone: running won't do any more, a shield will. */
+const BRACE_DIST = 5.5;
+const BRACE_FUSE_MS = 900;
 /** Fuse left over that is short enough to walk up to it again. */
 const FUSE_CALM_MS = 200;
 /** A blow with a stone sword or better kills at or below this. */
@@ -58,8 +62,11 @@ export class Guard {
   private readonly hurts = new HurtLog();
   private readonly ignored = new IgnoreList();
   private selfHurtAt = -Infinity;
+  private readonly shield: Shield;
 
-  constructor(private readonly bot: Bot) {}
+  constructor(private readonly bot: Bot) {
+    this.shield = new Shield(bot);
+  }
 
   noteHurt(victim: string, attacker: Entity): void {
     if (attacker.type === "player") return; // PvP is the players' own business
@@ -128,6 +135,7 @@ export class Guard {
     const t0 = Date.now();
     let quietSince = 0;
     const kills: string[] = [];
+    await this.shield.arm();
     try {
       while (!stopped() && Date.now() - t0 < GUARD_MAX_MS) {
         const act = this.decide(members());
@@ -151,6 +159,7 @@ export class Guard {
         }
       }
     } finally {
+      this.shield.lower();
       bot.pathfinder.setGoal(null);
       bot.setControlState("sprint", false);
     }
@@ -219,31 +228,48 @@ export class Guard {
         if (creeper && hissing(live) && !atPlayer(live)) {
           const last = Number(entityMeta(bot, live, "health", 9) ?? 20) <= LAST_BLOW_HEALTH && swing.ready() && lastDist <= REACH;
           if (!last) {
-            await this.backOff(live, () => stopped() || (!hissing(live) && fuse <= FUSE_CALM_MS));
+            this.shield.lower();
+            await this.backOff(live, () => stopped() || (!hissing(live) && fuse <= FUSE_CALM_MS), () => fuse >= BRACE_FUSE_MS);
             following = false;
             continue;
           }
         }
+        if (swing.ready()) this.shield.lower();
         if (await swing.tryHit(live, creeper)) {
           swings += 1;
           progressAt = Date.now();
+        }
+        // behind the shield until the next blow
+        if (this.shield.held && !this.shield.raised && lastDist <= REACH && swing.readyIn() >= RAISE_WORTH_MS) {
+          await bot.lookAt(eye(live.position, (live.height ?? 1.6) * 0.8), true).catch(() => {});
+          this.shield.raise();
         }
         follow();
         await sleep(TICK_MS);
       }
       return false;
     } finally {
+      this.shield.lower();
       bot.pathfinder.setGoal(null);
     }
   }
 
-  /** Out of the blast, and stay out until `done`. */
-  private async backOff(from: Entity, done: () => boolean): Promise<void> {
+  /** Out of the blast, and stay out until `done`; behind the shield when it is about to go off (`lateNow`) all the same. */
+  private async backOff(from: Entity, done: () => boolean, lateNow: () => boolean): Promise<void> {
     const bot = this.bot as BotWithPathfinder;
     bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, Math.ceil(CREEPER_SAFE) + 1)), true);
     bot.setControlState("sprint", true);
     const t0 = Date.now();
-    while (!done() && Date.now() - t0 < CREEPER_BACKOFF_MS && bot.entities[from.id]) await sleep(TICK_MS);
+    while (!done() && Date.now() - t0 < CREEPER_BACKOFF_MS && bot.entities[from.id]) {
+      if (this.shield.held && lateNow() && bot.entity.position.distanceTo(from.position) <= BRACE_DIST) {
+        if (!this.shield.raised) bot.pathfinder.setGoal(null);
+        bot.setControlState("sprint", false);
+        await bot.lookAt(eye(from.position, 1), true).catch(() => {});
+        this.shield.raise();
+      }
+      await sleep(TICK_MS);
+    }
+    this.shield.lower();
   }
 
   /** Get away from `mob`: toward the nearest player unless that means running past it, else straight away. */

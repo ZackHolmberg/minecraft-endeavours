@@ -641,4 +641,58 @@ const fresh = (s: Scenario): Scenario => ({
   },
 });
 
-export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak].map(fresh);
+const shield: Scenario = {
+  ...base,
+  id: "role.shield",
+  title: "With a shield: blocks blows between its own, and survives a creeper about to blow up beside it",
+  timeoutMs: 3 * MIN,
+  site: "plains",
+  async setup(ctx) {
+    await guard.setup(ctx);
+    await ctx.give(ctx.bot, "shield", 1);
+  },
+  async run(ctx) {
+    if (!(await roleOn(ctx))) return;
+    await ctx.rcon("scoreboard objectives add blocked minecraft.custom:minecraft.damage_blocked_by_shield");
+    await ctx.rcon("scoreboard players set @a blocked 0");
+    await mob(ctx, "zombie", "zed", await near(ctx, ctx.bot, 3, 0));
+    await mob(ctx, "zombie", "zed2", await near(ctx, ctx.bot, 0, 4));
+    const t = await until(ctx, 30_000, async () => !(await isAlive(ctx, "zed")) && !(await isAlive(ctx, "zed2")));
+    const inHand = /passed/i.test(await ctx.rcon(`execute if items entity ${ctx.bot} weapon.offhand shield`));
+    const blocked = await ctx.entityExists("@a[scores={blocked=1..}]");
+    await ctx.rcon(`effect give ${ctx.bot} minecraft:instant_health 1 3`);
+    await ctx.sleep(1500);
+    // already lit: this one goes off wherever the bot runs
+    await mob(ctx, "creeper", "creep", await near(ctx, ctx.bot, 3, 0), ",ignited:1b");
+    await ctx.sleep(4000);
+    const deaths = ctx.eventCount("death");
+    verdict(ctx, [t !== null, t === null ? "a zombie is still alive" : `both zombies dead after ${t.toFixed(1)}s`], [inHand, `shield ${inHand ? "" : "not "}in the off hand`], [blocked, blocked ? "blocked with it" : "never blocked a blow"], [deaths === 0, deaths ? "died in the blast" : `health ${(await hp(ctx, ctx.bot)).toFixed(0)} after the blast`]);
+  },
+};
+
+const ARMOR = [["armor.head", "iron_helmet"], ["armor.chest", "iron_chestplate"], ["armor.legs", "iron_leggings"], ["armor.feet", "iron_boots"]] as const;
+const armor: Scenario = {
+  ...base,
+  id: "role.armor",
+  title: "Iron tools and a stack of iron in the bag: makes a shield, then iron armor, and wears it",
+  timeoutMs: 9 * MIN,
+  site: "plains",
+  async setup(ctx) {
+    await kit(ctx);
+    await naturalSpawns(ctx, false);
+    for (const [item, n] of [["iron_pickaxe", 1], ["iron_sword", 1], ["iron_ingot", 25], ["crafting_table", 1]] as const) await ctx.give(ctx.bot, item, n);
+  },
+  async run(ctx) {
+    if (!(await roleOn(ctx))) return;
+    const worn = async (): Promise<number> => {
+      let n = 0;
+      for (const [slot, item] of ARMOR) if (/passed/i.test(await ctx.rcon(`execute if items entity ${ctx.bot} ${slot} ${item}`))) n++;
+      return n;
+    };
+    const t = await until(ctx, 8 * MIN, async () => { await ctx.sleep(2000); return (await worn()) === 4; });
+    const has = (await ctx.inventory(ctx.bot)).has("shield");
+    verdict(ctx, [t !== null, t === null ? `wears ${await worn()} of 4 pieces` : `all four worn after ${t.toFixed(0)}s`], [has, has ? "has a shield" : "no shield"]);
+  },
+};
+
+export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor].map(fresh);

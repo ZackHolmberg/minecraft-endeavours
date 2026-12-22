@@ -6,7 +6,7 @@ import { HUNGRY_EVENT_GAP_MS, JOIN_GRACE_MS, LOST_EVENT_AFTER_MS, RESUME_GRACE_M
 import type { Chore, RoleObs } from "./types.js";
 
 /** Nothing left to gather: these tests are about the loop, not the needs. */
-const KITTED = { iron_pickaxe: 1, iron_sword: 1, stone_axe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, cobblestone: 64, oak_log: 16, dirt: 32 };
+const KITTED = { shield: 1, iron_pickaxe: 1, iron_sword: 1, stone_axe: 1, iron_chestplate: 1, iron_leggings: 1, iron_helmet: 1, iron_boots: 1, cobblestone: 64, oak_log: 16, dirt: 32 };
 
 /** A controller over a fake runner whose chores end when the test says so. */
 function rig(over: Partial<RoleObs> = {}, saved: RoleState | null = { role: "survivalist", since: 0 }) {
