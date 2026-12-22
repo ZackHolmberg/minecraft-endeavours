@@ -15,12 +15,18 @@ npm run typecheck
 - `--bot-dir`: checkout with `src/index.ts`, `config/bots.yml` (bot username = first entry), `.env` (MC_HOST/MC_PORT/MC_VERSION; must point at the test port). The live checkout is refused.
 - Frozen v1: `/Users/zackholmberg/dev/minecraft-endeavours-v1base` (its `node_modules` is a **symlink** to the v2 worktree's; run `npm install` only in the v2 worktree).
 - Output (default `v2/runs/<label>-<YYYYMMDD-HHMM>/`, gitignored): `results.jsonl` (one `ScenarioResult` per line), `summary.md`, `logs/<scenario>-<rep>.log` (bot stdout), `telemetry/<scenario>-<rep>/<bot>/events.jsonl`, `meta.json`.
-- Each scenario: **fresh bot process** (cwd = bot dir, `BOT_TELEMETRY_DIR` per scenario, memory `data/orchestrator/memory` + `.bot-runtime` wiped) → standard reset → `setup()` → `run()` under timeout while `check()` is polled every 5s → final `check()` → wait ≤60s for any in-flight `task_end` → metrics → SIGTERM bot (SIGKILL group after 10s).
+- Each scenario: **fresh bot process** (cwd = bot dir, `BOT_TELEMETRY_DIR` per scenario, memory `data/orchestrator/memory` + `.bot-runtime` wiped) → standard reset → `setup()` → `run()` under timeout while `check()` is polled every 5s → final `check()` → wait ≤60s for any in-flight `task_end` → metrics → SIGTERM bot (SIGKILL group after 10s; on Windows the process tree is ended with `taskkill`).
 - Real Claude Haiku calls happen (cost shown per scenario). A full tier-1 pass is a few cents to a few dollars.
+
+### On Windows
+
+Works from PowerShell or Git Bash. The world reset deletes `data/world*` of the checkout it runs in, and `.env` must be the test server's, so with one checkout that is also your live server: **make a second checkout (or copy) for the eval**, never swap `.env` in the live one. If Docker can't download Paper at start (`PKIX path building failed`: an antivirus is re-signing HTTPS), set `TYPE: CUSTOM` and `CUSTOM_SERVER: /data/paper-<version>.jar` in that copy's compose file; the jar from an earlier start is used and nothing is fetched.
 
 ## World & sites
 
 Fixed seed (`LEVEL_SEED` in `.env`). `src/eval/sites.json` (committed) has standing coordinates (feet y) for `forest, plains, plains2, hills, cave, village, spawn`, all ≥150 blocks apart. Regenerate with `npx tsx src/eval/scout.ts [--only forest,plains2]` (needs the server up; visits sites with the Tester, which also pregenerates chunks), then re-snapshot.
+
+If your world doesn't fit the committed list (a site is in the sea), scout into a local file instead: set `EVAL_SITES=<file.json>` for the scout and the runner.
 
 World reset: `npx tsx src/eval/world.ts snapshot` copies `data/world*` to `v2/world-pristine/` (stops/starts ONLY `mc-v2-test` via `docker compose` in the worktree; player data is stripped). The runner calls `restorePristine()` at the start of every repeat (stop → replace dirs → start → wait for RCON). `--no-reset` skips it (faster; world may carry earlier scenarios' leftovers). Scenarios run sequentially in one repeat, so builds from an earlier scenario persist; sites are far apart to avoid interference.
 

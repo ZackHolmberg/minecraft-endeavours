@@ -1,5 +1,5 @@
 /** Spawns / stops the bot under test as a separate process (black-box). */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import yaml from "js-yaml";
@@ -42,16 +42,28 @@ export function wipeBotState(info: BotDirInfo): void {
   rmSync(join(info.dir, ".bot-runtime"), { recursive: true, force: true });
 }
 
-/** Bot process groups still running; killed if the harness exits (Ctrl+C, crash). */
+const WINDOWS = process.platform === "win32";
+
+/**
+ * Signal the bot and everything it started. Windows has no process groups and no SIGTERM: there the tree is always
+ * ended hard (telemetry is flushed every second and the runner waits longer than that before stopping a bot).
+ */
+function killTree(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
+  if (WINDOWS) {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    /* already gone */
+  }
+}
+
+/** Bots still running; killed if the harness exits (Ctrl+C, crash). */
 const live = new Set<number>();
 process.on("exit", () => {
-  for (const pid of live) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      /* gone */
-    }
-  }
+  for (const pid of live) killTree(pid, "SIGKILL");
 });
 
 export class BotProcess {
@@ -73,11 +85,12 @@ export class BotProcess {
     mkdirSync(this.telemetryDir, { recursive: true });
     mkdirSync(join(this.logPath, ".."), { recursive: true });
     const log = createWriteStream(this.logPath);
-    const tsx = join(this.info.dir, "node_modules/.bin/tsx");
-    const child = spawn(tsx, ["src/index.ts"], {
+    // node + the tsx loader rather than node_modules/.bin/tsx: that is a .cmd on Windows, which spawn can't run
+    const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
       cwd: this.info.dir,
       env: { ...process.env, ...this.info.env, BOT_TELEMETRY_DIR: this.telemetryDir },
-      detached: true,
+      detached: !WINDOWS, // own process group, see killTree
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout?.pipe(log, { end: false });
@@ -95,33 +108,20 @@ export class BotProcess {
     return !!this.child && !this.exited;
   }
 
-  /** SIGTERM the process group; SIGKILL after 10s. */
+  /** SIGTERM the process group; SIGKILL after 10s (Windows: hard kill of the tree). */
   async stop(): Promise<void> {
     const child = this.child;
     if (!child || this.exited || !child.pid) return;
     const pid = child.pid;
     const done = new Promise<void>((res) => child.once("exit", () => res()));
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      /* already gone */
-    }
+    killTree(pid, "SIGTERM");
     const timer = new Promise<boolean>((res) => setTimeout(() => res(false), 10_000));
     const ok = await Promise.race([done.then(() => true), timer]);
     if (!ok) {
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        /* ignore */
-      }
+      killTree(pid, "SIGKILL");
       await Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
-    } else {
-      // Make sure no stragglers from the group survive.
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        /* none left */
-      }
+    } else if (!WINDOWS) {
+      killTree(pid, "SIGKILL"); // no stragglers from the group (on Windows the whole tree is gone, and the pid may be reused)
     }
   }
 }

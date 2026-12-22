@@ -6,7 +6,8 @@ import { Rcon, rconFromEnv } from "./rcon.js";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const PRISTINE_DIR = join(REPO_ROOT, "v2/world-pristine");
-export const SITES_PATH = join(REPO_ROOT, "src/eval/sites.json");
+/** EVAL_SITES: a machine-local site list, for a test world the committed one does not fit. */
+export const SITES_PATH = process.env.EVAL_SITES ? resolve(process.env.EVAL_SITES) : join(REPO_ROOT, "src/eval/sites.json");
 export const WORLD_DIRS = ["world", "world_nether", "world_the_end"] as const;
 
 export interface TestServerEnv {
