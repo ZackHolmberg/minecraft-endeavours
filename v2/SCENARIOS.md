@@ -82,6 +82,7 @@ All start with "come hang out with us and do your own thing". The bot carries st
 | role.armor | iron tools + 25 ingots: shield made, all four iron pieces worn within 8 min | 3.5 min |
 | role.shield | two zombies: blocks at least one blow; then a lit creeper 3 blocks away: alive | 15 s |
 | role.rescue | `GUARD_RESCUE=1`, player at health <= 6 hit by a zombie 21 blocks away: zombie dead within 25 s | 20 s |
+| role.find_* | `chest`, `village`, `mineshaft`, `portal`, `geode`, `clay`: quiet for 15 s (with a decoy where one makes sense), then the find placed in sight is reported once | 25 s each |
 | role.iron | ore outcrop 14 blocks off: iron pickaxe within 6 min | 2 min |
 | role.night | goes in, shuts the door, sleeps when the Tester does, gets up | 30 s |
 | role.high_ground | Tester on a 12-block pillar: stone pickaxe within 3.5 min | 1.5 min |

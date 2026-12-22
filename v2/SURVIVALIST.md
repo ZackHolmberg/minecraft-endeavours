@@ -7,7 +7,10 @@
 - **Apples** are the very last resort, after asking for food: up to a minute per try, wild oak and dark oak leaves only (no `persistent` ones, nothing near crafted blocks). One leaf in 200 drops an apple, so most tries find none.
 - **Rescue** is switched on with `GUARD_RESCUE=1` in `.env`. It only applies while the bot itself is above 8 health.
 - **Never takes from chests** and never smelts near a furnace that isn't its own.
-- **The noticer only reports what the bot or a player could see** (line of sight), so it is no x-ray. Chests in the wild, workstations and "what the group is building" don't count in the score yet.
+- **The noticer only reports what the bot or a player could see** (line of sight), so it is no x-ray.
+- **A chest is a find** when no bed, door, crafting table, furnace, torch, lantern or campfire is within 10 blocks, the bot didn't see a player put it down, and it isn't within 24 blocks of a remembered base. One that belongs to a structure is reported as that structure.
+- **A village** needs a villager in sight plus enough of: bell, second villager, different workstations.
+- **Building** means 8 building blocks put down within 6 blocks of the players in 90 s. Clay and sand are mentioned only then, never otherwise.
 - **Digging depth** counts from the group or from the ground below them, whichever allows more (players on a roof or a hill).
 - **At night** it goes in when all players in reach are in a building; with someone still outside it stays with them.
 - `attack` by kind ("cow") now passes over named, leashed, boated and baby animals for requested attacks too; naming the pet still works.
@@ -23,9 +26,9 @@
 
 Nights without armor are still the riskiest part: rerun `role.soak` and `role.night_out` after changing the guard.
 
-22 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
+28 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
 
-Not covered: several bots at once, and a dungeon found underground. A player who teleports far away isn't found: it only knows where it last saw them.
+Not covered: several bots at once, a dungeon found underground, and naturally generated structures (the finds are tested with a few of their blocks placed by hand). A player who teleports far away isn't found: it only knows where it last saw them.
 
 Design note for a standing **role**: a third bot mode next to "idle" and "doing a job". In this mode the bot plays survival alongside the players on its own initiative. It stays near the group, wanders, gathers building blocks, slowly works up the tool ladder, keeps itself fed (and asks for food when it can't), defends the group from mobs the way a dog would, and points out interesting finds. Later roles (`farmer`, `miner`) reuse the same machinery.
 

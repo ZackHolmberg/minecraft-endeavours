@@ -10,7 +10,8 @@ import type { P3, SeenPlayer } from "./types.js";
 export type FindingKind =
   | "diamond" | "ancient_debris" | "emerald"
   | "dungeon" | "mineshaft" | "village" | "ruined_portal" | "geode" | "monument" | "archaeology"
-  | "patrol" | "witch" | "trader" | "lava";
+  | "patrol" | "witch" | "trader" | "lava"
+  | "chest" | "clay" | "sand";
 
 export interface Finding {
   kind: FindingKind;
@@ -21,8 +22,11 @@ export interface Finding {
 
 /** Rarity / usefulness, 0..10. */
 const WEIGHT: Readonly<Record<FindingKind, number>> = {
-  diamond: 10, ancient_debris: 10, monument: 9, dungeon: 8, patrol: 8, village: 7, mineshaft: 7, ruined_portal: 6, emerald: 6, geode: 6, witch: 6, lava: 6, archaeology: 5, trader: 4.5,
+  diamond: 10, ancient_debris: 10, monument: 9, dungeon: 8, patrol: 8, village: 7, mineshaft: 7, ruined_portal: 6, emerald: 6, geode: 6, witch: 6, lava: 6, archaeology: 5, trader: 4.5, chest: 5.5, clay: 5.5, sand: 4.5,
 };
+/** What builders are short of; nobody else needs to hear about a beach. */
+const MATERIALS: ReadonlySet<FindingKind> = new Set(["clay", "sand"]);
+const MATERIAL_MIN = 6;
 /** Exciting while mining, less so while everyone is up on the surface. */
 const ORES: ReadonlySet<FindingKind> = new Set(["diamond", "ancient_debris", "emerald"]);
 /** Another one of these this close is the same find (a structure is big, a vein is small). */
@@ -37,9 +41,16 @@ const MOBS: ReadonlySet<FindingKind> = new Set(["patrol", "witch", "trader"]);
 const ORE_KIND: Readonly<Record<string, FindingKind>> = {
   diamond_ore: "diamond", deepslate_diamond_ore: "diamond", emerald_ore: "emerald", deepslate_emerald_ore: "emerald", ancient_debris: "ancient_debris",
 };
+/** Where villagers work. */
+export const WORKSTATIONS: readonly string[] = ["composter", "lectern", "smoker", "blast_furnace", "cartography_table", "fletching_table", "grindstone", "loom", "stonecutter", "brewing_stand", "smithing_table"];
+/** Somebody lives here: a chest among these is theirs. */
+const LIVED_IN = /_bed$|^(crafting_table|furnace|torch|wall_torch|lantern|campfire)$|_door$/;
+export const isLivedIn = (name: string): boolean => LIVED_IN.test(name);
+/** Scanned for only while the group builds: there is a lot of it about. */
+export const MATERIAL_BLOCKS: readonly string[] = ["clay", "sand"];
 /** Blocks the scan looks for. */
 export const SIGNATURE_BLOCKS: readonly string[] = [
-  ...Object.keys(ORE_KIND), "spawner", "mossy_cobblestone", "cobweb", "rail", "crying_obsidian", "budding_amethyst", "amethyst_cluster", "prismarine", "bell", "suspicious_sand", "suspicious_gravel",
+  ...Object.keys(ORE_KIND), "spawner", "mossy_cobblestone", "cobweb", "rail", "crying_obsidian", "budding_amethyst", "amethyst_cluster", "prismarine", "bell", "suspicious_sand", "suspicious_gravel", "chest", ...WORKSTATIONS,
 ];
 
 export interface SeenBlock {
@@ -52,6 +63,16 @@ export interface SeenMob {
 }
 
 const near = (list: readonly SeenBlock[], names: readonly string[], pos: P3, r: number): number => list.filter((b) => names.includes(b.name) && dist3(b.pos, pos) <= r).length;
+
+const STRUCTURES: ReadonlySet<FindingKind> = new Set(["dungeon", "mineshaft", "village", "ruined_portal", "geode", "monument", "archaeology"]);
+
+/** A bell counts double, then one each for (up to two) villagers and for every kind of workstation. Nothing without a villager. */
+function villageScore(blocks: readonly SeenBlock[], mobs: readonly SeenMob[], pos: P3): number {
+  const villagers = mobs.filter((m) => m.name === "villager" && dist3(m.pos, pos) <= 48).length;
+  if (villagers === 0) return 0;
+  const names = new Set(blocks.filter((b) => dist3(b.pos, pos) <= 48).map((b) => b.name));
+  return (names.has("bell") ? 2 : 0) + Math.min(2, villagers) + WORKSTATIONS.filter((w) => names.has(w)).length;
+}
 
 /** Group visible signature blocks and mobs into findings. `lavaBy` = players with lava right next to them. */
 export function findingsFrom(blocks: readonly SeenBlock[], mobs: readonly SeenMob[], lavaBy: ReadonlyArray<{ player: string; pos: P3 }> = []): Finding[] {
@@ -71,7 +92,8 @@ export function findingsFrom(blocks: readonly SeenBlock[], mobs: readonly SeenMo
     else if (b.name === "crying_obsidian") add({ kind: "ruined_portal", what: "a ruined portal (usually has a chest)", pos: b.pos });
     else if (b.name === "budding_amethyst" || (b.name === "amethyst_cluster" && near(blocks, ["amethyst_cluster"], b.pos, 8) >= 3)) add({ kind: "geode", what: "an amethyst geode", pos: b.pos });
     else if (b.name === "prismarine" && near(blocks, ["prismarine"], b.pos, 12) >= 6) add({ kind: "monument", what: "an ocean monument", pos: b.pos });
-    else if (b.name === "bell" && mobs.filter((m) => m.name === "villager" && dist3(m.pos, b.pos) <= 48).length >= 2) add({ kind: "village", what: "a village", pos: b.pos });
+    else if ((b.name === "bell" || WORKSTATIONS.includes(b.name)) && villageScore(blocks, mobs, b.pos) >= 4) add({ kind: "village", what: "a village", pos: b.pos });
+    else if (MATERIAL_BLOCKS.includes(b.name) && near(blocks, [b.name], b.pos, 8) >= MATERIAL_MIN) add({ kind: b.name as FindingKind, what: b.name === "clay" ? "a patch of clay" : "plenty of sand", pos: b.pos });
     else if (b.name.startsWith("suspicious_")) add({ kind: "archaeology", what: `${b.name} (brushable)`, pos: b.pos });
   }
   const pillagers = mobs.filter((m) => m.name === "pillager");
@@ -80,12 +102,15 @@ export function findingsFrom(blocks: readonly SeenBlock[], mobs: readonly SeenMo
     if (m.name === "witch") add({ kind: "witch", what: "a witch", pos: m.pos });
     else if (m.name === "wandering_trader") add({ kind: "trader", what: "a wandering trader", pos: m.pos });
   }
+  // after the structures: the chest that belongs to one of them is no find of its own
+  for (const b of blocks) if (b.name === "chest" && !out.some((o) => STRUCTURES.has(o.kind) && dist3(o.pos, b.pos) <= 32)) add({ kind: "chest", what: "a chest out in the open, with nobody living around it", pos: b.pos });
   for (const l of lavaBy) add({ kind: "lava", what: `lava right next to ${l.player}`, pos: l.pos });
   return out;
 }
 
 /** 0..~13: rarity x closeness to the group x what the group is doing. */
-export function score(f: Finding, members: readonly SeenPlayer[], underground: boolean): number {
+export function score(f: Finding, members: readonly SeenPlayer[], underground: boolean, building = false): number {
+  if (MATERIALS.has(f.kind) && !building) return 0;
   const d = members.reduce((m, p) => Math.min(m, dist3(p.pos, f.pos)), Infinity);
   if (!Number.isFinite(d)) return 0;
   const close = d <= 8 ? 1 : Math.max(0.4, 1 - (d - 8) / 66);
@@ -103,11 +128,11 @@ export const isKnown = (f: Finding, known: readonly Known[], now: number): boole
   known.some((k) => k.kind === f.kind && dist3(k.pos, f.pos) <= (SAME_WITHIN[f.kind] ?? SAME_DEFAULT) && !(MOBS.has(f.kind) && now - k.at > FORGET_MOBS_MS));
 
 /** The best new finding above the threshold, or null. */
-export function pickFinding(found: readonly Finding[], known: readonly Known[], members: readonly SeenPlayer[], underground: boolean, now: number): Finding | null {
+export function pickFinding(found: readonly Finding[], known: readonly Known[], members: readonly SeenPlayer[], underground: boolean, now: number, building = false): Finding | null {
   let best: { f: Finding; s: number } | null = null;
   for (const f of found) {
     if (isKnown(f, known, now)) continue;
-    const s = score(f, members, underground);
+    const s = score(f, members, underground, building);
     if (s >= THRESHOLD && (!best || s > best.s)) best = { f, s };
   }
   return best?.f ?? null;

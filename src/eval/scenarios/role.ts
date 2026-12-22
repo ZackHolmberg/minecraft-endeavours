@@ -757,4 +757,51 @@ const apples: Scenario = {
   },
 };
 
-export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor, rescue, apples].map(fresh);
+/** One kind of find: `decoy` must stay unmentioned for 15 s, then `place` must be reported once. */
+const findOf = (id: string, what: string, says: RegExp, place: (ctx: ScenarioCtx, put: (dx: number, dz: number, block: string, dy?: number) => Promise<void>) => Promise<void>, decoy?: typeof place): Scenario => ({
+  ...base,
+  id: `role.find_${id}`,
+  title: `Points out ${what}`,
+  timeoutMs: 4 * MIN,
+  site: "plains",
+  async setup(ctx) {
+    await kit(ctx);
+    await noAnimals(ctx);
+  },
+  async run(ctx) {
+    if (!(await roleOn(ctx))) return;
+    // on the flat: a few blocks further on the ground drops away, and a find down there is rightly not seen
+    const b = await ctx.position(ctx.bot);
+    await ctx.tp(ctx.tester, { x: Math.floor(b.x) + 4, y: Math.round(b.y), z: Math.floor(b.z) });
+    await ctx.sleep(1000);
+    const placed: Vec3[] = [];
+    const put = async (dx: number, dz: number, block: string, dy = 0): Promise<void> => {
+      const p = await near(ctx, ctx.tester, dx, dz);
+      placed.push({ ...p, y: p.y + dy });
+      await ctx.setBlock({ ...p, y: p.y + dy }, block);
+    };
+    if (decoy) await decoy(ctx, put);
+    await ctx.sleep(15_000);
+    const early = roleEvents(ctx, "noticed");
+    await place(ctx, put);
+    const t = await until(ctx, 45_000, async () => roleEvents(ctx, "noticed") > early);
+    const right = ctx.eventCount("role_event", (e) => e.event === "noticed" && says.test(String(e.detail)));
+    const last = placed.at(-1);
+    const where = last ? `last block at ${last.x} ${last.y} ${last.z}, still there: ${!/passed/i.test(await ctx.rcon(`execute if block ${last.x} ${last.y} ${last.z} air`))}, bot at ${Object.values(await ctx.position(ctx.bot)).map(Math.round).join(" ")}, Tester at ${Object.values(await ctx.position(ctx.tester)).map(Math.round).join(" ")}` : "";
+    for (const p of placed) await ctx.setBlock(p, "air");
+    verdict(ctx, [early === 0, `${early} find(s) reported before it was there`], [t !== null && right === 1, t === null ? `never noticed (${where})` : right === 1 ? `noticed after ${t.toFixed(0)}s` : "reported something else"]);
+  },
+});
+const planks = async (ctx: ScenarioCtx, put: (dx: number, dz: number, block: string, dy?: number) => Promise<void>): Promise<void> => {
+  for (let i = 0; i < 10; i++) await put(-3, i - 5, "oak_planks");
+};
+const finds: Scenario[] = [
+  findOf("chest", "a lone chest, not one with somebody's things around it", /chest out in the open/, (_, put) => put(13, 3, "chest"), async (_, put) => { await put(-13, -3, "chest"); await put(-12, -3, "crafting_table"); await put(-13, -2, "torch"); }),
+  findOf("village", "a village, by its villagers and workstations", /a village/, async (ctx, put) => { await put(12, 2, "composter"); await put(12, 5, "lectern"); for (const [i, dz] of [0, 7].entries()) await mob(ctx, "villager", `vill${i}`, await near(ctx, ctx.tester, 11, dz), ",NoAI:1b"); }, (_, put) => put(-12, 2, "composter")),
+  findOf("mineshaft", "an abandoned mineshaft", /mineshaft/, async (_, put) => { for (let i = 0; i < 4; i++) await put(10, i, "cobweb"); await put(9, 1, "rail"); }, (_, put) => put(-9, 1, "rail")),
+  findOf("portal", "a ruined portal", /ruined portal/, async (_, put) => { await put(12, 0, "crying_obsidian"); await put(12, 1, "obsidian"); }),
+  findOf("geode", "an amethyst geode", /geode/, (_, put) => put(11, 2, "budding_amethyst")),
+  findOf("clay", "clay, but only while the players are building", /clay.*building/, planks, async (_, put) => { for (let i = 0; i < 8; i++) await put(9 + (i % 2), i >> 1, "clay"); }),
+];
+
+export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor, rescue, apples, ...finds].map(fresh);
