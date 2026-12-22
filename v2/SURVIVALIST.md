@@ -1,10 +1,11 @@
 # Survivalist role
 
-**Status:** all six slices are built and were tested live on the test server, one bot and one test player (branch `v2-survivalist`). Not built: the optional rescue rule, the shared `Role` interface, and the farmer and miner under *Later roles*. What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
+**Status:** all six slices and the optional rescue rule are built and were tested live on the test server, one bot and one test player (branch `v2-survivalist`). Not built: the shared `Role` interface and the farmer and miner under *Later roles*. What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
 
 - **No drops picked up while wandering**, only food after it asked for some: a dropped item may be somebody's.
 - **Shield:** made after the iron sword, carried in the off hand (unless something else is in it). It is up between the bot's own blows, and against a creeper about to go off that the bot couldn't get clear of. Not used while running from something that shoots.
 - **No apples** from leaves; berries are the last resort for food.
+- **Rescue** is switched on with `GUARD_RESCUE=1` in `.env`. It only applies while the bot itself is above 8 health.
 - **Never takes from chests** and never smelts near a furnace that isn't its own.
 - **The noticer only reports what the bot or a player could see** (line of sight), so it is no x-ray. Chests in the wild, workstations and "what the group is building" don't count in the score yet.
 - **Digging depth** counts from the group or from the ground below them, whichever allows more (players on a roof or a hill).
@@ -22,7 +23,7 @@
 
 Nights without armor are still the riskiest part: rerun `role.soak` and `role.night_out` after changing the guard.
 
-20 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
+21 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
 
 Not covered: several bots at once, and a dungeon found underground. A player who teleports far away isn't found: it only knows where it last saw them.
 

@@ -196,7 +196,7 @@ async function runScenario(h: Harness, sc: Scenario, repeat: number): Promise<Sc
     if (!(await waitFor(() => tester.blockNameAt(site) !== null, 90_000))) throw new Error("site chunks did not load for the Tester");
     // Paper rejects same-IP logins within 4s of each other ("Connection throttled").
     await sleep(Math.max(0, tester.connectedAt + 5500 - Date.now()));
-    bp.start();
+    bp.start(sc.botEnv);
     if (!(await waitFor(async () => (!bp.running ? true : await botOnline(h)), BOT_JOIN_TIMEOUT_MS, 1000)) || !(await botOnline(h)))
       throw new Error(bp.running ? "bot did not join within timeout (see log)" : "bot process exited during startup (see log)");
     await sleep(3000);

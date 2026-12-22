@@ -69,7 +69,7 @@ export function observeRole(bot: Bot, bots: ReadonlySet<string>, night: NightWat
 export function attachRole(bot: Bot, username: string, allBots: readonly string[], state: BotState, runner: JobRunner): RoleController {
   const path = memoryFileFor(username, "role.json");
   const bots = new Set(allBots);
-  const guard = new Guard(bot);
+  const guard = new Guard(bot, process.env.GUARD_RESCUE === "1");
   const night = new NightWatch(bot);
   const look = new LookAround(bot, username);
   bot.on("entityHurt", (entity, source) => {

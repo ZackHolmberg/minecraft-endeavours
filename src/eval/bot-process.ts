@@ -81,14 +81,14 @@ export class BotProcess {
     return join(this.telemetryDir, this.info.username, "events.jsonl");
   }
 
-  start(): void {
+  start(extraEnv: Record<string, string> = {}): void {
     mkdirSync(this.telemetryDir, { recursive: true });
     mkdirSync(join(this.logPath, ".."), { recursive: true });
     const log = createWriteStream(this.logPath);
     // node + the tsx loader rather than node_modules/.bin/tsx: that is a .cmd on Windows, which spawn can't run
     const child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
       cwd: this.info.dir,
-      env: { ...process.env, ...this.info.env, BOT_TELEMETRY_DIR: this.telemetryDir },
+      env: { ...process.env, ...this.info.env, ...extraEnv, BOT_TELEMETRY_DIR: this.telemetryDir },
       detached: !WINDOWS, // own process group, see killTree
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],

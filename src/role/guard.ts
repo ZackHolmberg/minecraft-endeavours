@@ -13,6 +13,10 @@ export const PROTECT_RADIUS = 8;
 export const SHOOTER_RADIUS = 12;
 /** One that is hurting the bot itself is dealt with from this far: standing there is what kills. */
 export const SELF_HURT_RADIUS = 20;
+/** Optional (off by default): come from this far for a player who is about to die ... */
+export const RESCUE_RADIUS = 24;
+/** ... at or below this health. */
+export const RESCUE_HEALTH = 6;
 /** Below this, a thrown trident (8 damage) or two is too many to walk into. */
 const TRIDENT_HEALTH = 14;
 /** The victim name for "it hurt the bot". */
@@ -69,7 +73,9 @@ export interface GuardView {
   now: number;
   self: P3;
   health: number;
-  members: readonly { name: string; pos: P3 }[];
+  members: readonly { name: string; pos: P3; health?: number }[];
+  /** The rescue exception is switched on. */
+  rescue?: boolean;
   mobs: readonly MobInfo[];
   hurts: readonly Hurt[];
   daytime: boolean;
@@ -94,7 +100,8 @@ export function decideGuard(v: GuardView): GuardAction | null {
   for (const mob of v.mobs) {
     const fromBot = dist3(v.self, mob.pos);
     const hurt = v.hurts.find((h) => h.attackerId === mob.id && v.now - h.at <= HURT_MEMORY_MS);
-    if (fromBot > (hurt?.victim === ME ? SELF_HURT_RADIUS : ENGAGE_RADIUS)) continue;
+    const dying = v.rescue === true && hurt !== undefined && v.health > RETREAT_HEALTH && v.members.some((m) => m.name === hurt.victim && (m.health ?? 20) <= RESCUE_HEALTH);
+    if (fromBot > (hurt?.victim === ME ? SELF_HURT_RADIUS : dying ? RESCUE_RADIUS : ENGAGE_RADIUS)) continue;
     if (!isThreatKind(mob, hurt !== undefined, v.daytime)) continue;
     if (FLEE_FROM.has(mob.name)) return { kind: "flee", mob, why: `${mob.name} nearby` };
     if (!mob.seen && !hurt) continue;

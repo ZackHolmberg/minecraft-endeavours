@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ENGAGE_RADIUS, HURT_MEMORY_MS, HurtLog, IgnoreList, ME, SELF_HURT_RADIUS, SHOOTER_RADIUS, chaseDist, chaseOver, decideGuard, type GuardView, type MobInfo } from "./guard.js";
+import { ENGAGE_RADIUS, HURT_MEMORY_MS, HurtLog, IgnoreList, ME, RESCUE_RADIUS, SELF_HURT_RADIUS, SHOOTER_RADIUS, chaseDist, chaseOver, decideGuard, type GuardView, type MobInfo } from "./guard.js";
 
 const P = (x: number, z = 0, y = 64) => ({ x, y, z });
 const mob = (name: string, x: number, over: Partial<MobInfo> = {}): MobInfo => ({ id: x, name, hostile: true, pos: P(x), kept: false, seen: true, ...over });
@@ -53,6 +53,16 @@ describe("decideGuard", () => {
     expect(decideGuard(view([mob("skeleton", 16)], { members: [] }))).toBeNull();
     expect(decideGuard(view([mob("skeleton", 16)], { members: [], hurts: shot }))).toMatchObject({ kind: "fight", protect: null, why: "it hurt me" });
     expect(decideGuard(view([mob("skeleton", SELF_HURT_RADIUS + 1)], { members: [], hurts: [{ ...shot[0]!, attackerId: SELF_HURT_RADIUS + 1 }] }))).toBeNull();
+  });
+
+  it("goes further for a player who is about to die, only when that is switched on", () => {
+    const x = RESCUE_RADIUS - 1;
+    const v = (over: Partial<GuardView>, health = 4) => view([mob("zombie", x)], { members: [{ name: "Alex", pos: P(x + 1), health }], hurts: [{ attackerId: x, victim: "Alex", at: 100_000 }], ...over });
+    expect(decideGuard(v({}))).toBeNull();
+    expect(decideGuard(v({ rescue: true }))).toMatchObject({ kind: "fight", protect: "Alex" });
+    expect(decideGuard(v({ rescue: true }, 12))).toBeNull();
+    expect(decideGuard(v({ rescue: true, health: 7 }))).toBeNull(); // no use to anyone in that state
+    expect(decideGuard(v({ rescue: true, hurts: [] }))).toBeNull();
   });
 
   it("gets away from a thrown trident, and doesn't swim after drowned", () => {

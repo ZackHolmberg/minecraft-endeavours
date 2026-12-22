@@ -695,4 +695,30 @@ const armor: Scenario = {
   },
 };
 
-export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor].map(fresh);
+const rescue: Scenario = {
+  ...base,
+  id: "role.rescue",
+  title: "Rescue switched on: comes from 21 blocks away for a player who is nearly dead",
+  timeoutMs: 3 * MIN,
+  site: "plains",
+  botEnv: { GUARD_RESCUE: "1" },
+  setup: guard.setup,
+  async run(ctx) {
+    if (!(await roleOn(ctx))) return;
+    await ctx.tp(ctx.tester, await near(ctx, ctx.bot, 21, 0));
+    await ctx.rcon(`effect give ${ctx.tester} minecraft:instant_health 1 3`);
+    await ctx.rcon("gamerule naturalRegeneration false"); // or the player is out of danger again between two blows
+    await ctx.sleep(1500);
+    await ctx.rcon(`gamemode survival ${ctx.tester}`);
+    await ctx.rcon(`damage ${ctx.tester} 15`);
+    await ctx.rcon(`effect give ${ctx.tester} minecraft:resistance 60 3`); // or it is over before anyone could come
+    const from = await apart(ctx);
+    const h = await hp(ctx, ctx.tester);
+    await mob(ctx, "zombie", "zed", await near(ctx, ctx.tester, 2, 0));
+    const t = await until(ctx, 25_000, async () => !(await isAlive(ctx, "zed")));
+    await ctx.rcon("gamerule naturalRegeneration true");
+    verdict(ctx, [from > 16 && h <= 6, `player at health ${h.toFixed(0)}, ${from.toFixed(0)} blocks off`], [t !== null, t === null ? "nobody came" : `zombie dead after ${t.toFixed(1)}s`], [(await hp(ctx, ctx.tester)) > 0, "player alive"]);
+  },
+};
+
+export const role: Scenario[] = [leash, group, guard, creeper, witch, guardLimits, retreat, wayBack, nightOut, requests, notice, foodHunt, foodAsk, iron, night, highGround, choresIdle, soak, shield, armor, rescue].map(fresh);

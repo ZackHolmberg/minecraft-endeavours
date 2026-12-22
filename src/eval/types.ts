@@ -69,6 +69,8 @@ export interface Scenario {
   pillarAllowed?: boolean;
   /** "core" runs every slice (default); "stretch" is tier-4, run at milestones; "role" is the standing role (runner --suite). */
   suite?: Suite;
+  /** Extra environment for this scenario's bot, e.g. to switch an optional behaviour on. */
+  botEnv?: Record<string, string>;
   /** Bot chat lines above this count = chat-spam violation (default 8). */
   maxBotChats?: number;
   /** World/inventory setup after the standard reset. Register player builds with ctx.protect(). */

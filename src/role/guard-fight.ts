@@ -12,7 +12,7 @@ import { ensureMovements, type BotWithPathfinder } from "../skills/pathfinder-co
 import { getBotState } from "../state/index.js";
 import { recordEvent } from "../observability/telemetry.js";
 import { dist3, nearestMember } from "./group.js";
-import { ENGAGE_RADIUS, HurtLog, IgnoreList, ME, RETREAT_HEALTH, SELF_DEFENCE_DIST, SELF_HURT_RADIUS, chaseDist, chaseOver, decideGuard, shoots, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
+import { ENGAGE_RADIUS, HurtLog, IgnoreList, ME, RESCUE_RADIUS, RETREAT_HEALTH, SELF_DEFENCE_DIST, SELF_HURT_RADIUS, chaseDist, chaseOver, decideGuard, shoots, type GuardAction, type GuardView, type MobInfo } from "./guard.js";
 import { pickRetreat } from "./retreat.js";
 import { RAISE_WORTH_MS, Shield } from "./shield.js";
 import type { P3, SeenPlayer } from "./types.js";
@@ -64,7 +64,8 @@ export class Guard {
   private selfHurtAt = -Infinity;
   private readonly shield: Shield;
 
-  constructor(private readonly bot: Bot) {
+  /** `rescue`: go further than the engage radius for a player who is about to die. */
+  constructor(private readonly bot: Bot, private readonly rescue = false) {
     this.shield = new Shield(bot);
   }
 
@@ -90,7 +91,7 @@ export class Guard {
     const out: MobInfo[] = [];
     for (const e of Object.values(bot.entities)) {
       if (!e?.position || e === bot.entity || e.type === "player" || e.isValid === false) continue;
-      if (!(e.kind ?? "").toLowerCase().includes("hostile") || me.distanceTo(e.position) > SELF_HURT_RADIUS) continue;
+      if (!(e.kind ?? "").toLowerCase().includes("hostile") || me.distanceTo(e.position) > (this.rescue ? RESCUE_RADIUS : SELF_HURT_RADIUS)) continue;
       const at = eye(e.position, (e.height ?? 1.6) * 0.7);
       out.push({
         id: e.id,
@@ -111,12 +112,17 @@ export class Guard {
     if (!bot.entity || bot.health <= 0) return null;
     const now = Date.now();
     const p = bot.entity.position;
-    const live = members.map((m) => ({ name: m.name, pos: bot.players[m.name]?.entity?.position ?? m.pos }));
+    const live = members.map((m) => {
+      const e = bot.players[m.name]?.entity;
+      const health = e ? Number(entityMeta(bot, e, "health", 9)) : NaN;
+      return { name: m.name, pos: e?.position ?? m.pos, ...(health > 0 ? { health } : {}) };
+    });
     const view: GuardView = {
       now,
       self: { x: p.x, y: p.y, z: p.z },
       health: bot.health,
       members: live,
+      rescue: this.rescue,
       mobs: this.mobs(live),
       hurts: this.hurts.recent(now),
       daytime: !isDarkHours((bot as { time?: { timeOfDay?: number } }).time?.timeOfDay),
