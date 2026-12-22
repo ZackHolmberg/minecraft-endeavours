@@ -23,7 +23,7 @@ import { createChoreWork } from "./work.js";
 const TICK_MS = 500;
 const SPECTATOR = 3;
 
-const FOOD_PICKUP_RADIUS = 10;
+const FOOD_PICKUP_RADIUS = 16;
 
 function foodNear(bot: Bot): P3 | null {
   const me = bot.entity.position;

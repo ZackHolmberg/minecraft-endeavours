@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job } from "../jobs/types.js";
 import type { TelemetryInput } from "../observability/telemetry.js";
-import { GATHER_BACKOFF_MS, choreBackoffMs } from "./chores.js";
+import { FOOD_WAIT_MS, GATHER_BACKOFF_MS, choreBackoffMs } from "./chores.js";
 import { HUNGRY_EVENT_GAP_MS, JOIN_GRACE_MS, LOST_EVENT_AFTER_MS, RESUME_GRACE_MS, RoleController, STOP_STAND_DOWN_MS, WANDER_REST_MS, type ChoreRunner, type RoleState } from "./controller.js";
 import type { Chore, RoleObs } from "./types.js";
 
@@ -249,7 +249,7 @@ describe("RoleController", () => {
   });
 
   it("asks for food once it has looked and found none, then picks up what is tossed over", async () => {
-    const h = rig({ food: 6, foodHeld: 0 });
+    const h = rig({ food: 6, foodHeld: 0, inventory: {} });
     await h.tick();
     expect(h.started).toEqual(["looking for something to eat"]);
     expect(h.notes).toEqual([]);
@@ -257,15 +257,30 @@ describe("RoleController", () => {
     await h.tick(1_000);
     expect(h.notes).toHaveLength(1);
     expect(h.notes[0]).toMatch(/^\[role\] hungry: food 6\/20/);
-    await h.end?.("done");
+    await h.tick(5_000);
+    expect(h.started).toHaveLength(1); // waits for an answer instead of wandering off
+    await h.tick(FOOD_WAIT_MS);
+    expect(h.started.at(-1)).toBe("making stone tools");
     h.obs!.foodOnGround = { x: 3, y: 64, z: 0 };
     h.lastTalk = h.now; // "here you go"
+    await h.tick(1_000);
+    expect(h.cancels).toEqual(["picking up some food"]); // the chore can wait, the bread can't
     await h.tick(1_000);
     expect(h.started.at(-1)).toBe("picking up some food");
     await h.end!("done");
     h.obs!.foodOnGround = null;
     await h.tick(HUNGRY_EVENT_GAP_MS - 60_000);
     expect(h.notes).toHaveLength(1);
+  });
+
+  it("rests while badly hurt and healing, but still looks for food when it can't heal", async () => {
+    const h = rig({ health: 7, inventory: {} });
+    await h.tick();
+    expect(h.started).toEqual([]);
+    expect(h.ctl.status()).toMatch(/resting/);
+    h.obs = { ...h.obs!, food: 9, foodHeld: 0 };
+    await h.tick(1_000);
+    expect(h.started).toEqual(["looking for something to eat"]);
   });
 
   it("passes on what it notices, but not mid-fight or while a message is being answered", async () => {

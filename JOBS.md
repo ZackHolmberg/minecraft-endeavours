@@ -184,10 +184,10 @@ A standing role (`setRole`, design and limits in [v2/SURVIVALIST.md](v2/SURVIVAL
 
 | Chore | When | What |
 |---|---|---|
-| `guard` | a hostile within 8 blocks of a player or the bot, 12 for one that shoots (pre-empts any other chore) | fight or, at health <= 8, fall back; 16-block engage radius from the bot, 20 for a mob that is hurting the bot itself. Runs from a drowned with a trident. |
+| `guard` | a hostile within 8 blocks of a player or the bot, 12 for one that shoots (pre-empts any other chore) | fight or, at health <= 8, fall back; 16-block engage radius from the bot, 20 for a mob that is hurting the bot itself. Runs from a drowned with a trident. Below health 12 no other chore starts while it heals |
 | `return` | > 32 blocks from the group | follow the nearest member back, or search where they were last seen |
 | `sleep` / `inside` | a player is in bed / all players are in a building at night | sleep in a free bed (or its own, taken along again) / stand in the same room until morning |
-| `pickup` | it asked for food and some lies within 10 blocks | walk onto it |
+| `pickup` | it asked for food and some lies within 16 blocks (pre-empts the chores below; after asking it waits 20 s for an answer) | walk onto it |
 | `tidy` | < 6 free slots | throw out surplus its own chores brought in |
 | `food` / `cook` | nothing to eat, or food <= 12 / 2+ raw meat held | hunt and cook (raw when food <= 8), then berries |
 | `gather` | next rung: stone tools, iron tools and armor, 64 cobblestone / 16 logs / 32 dirt | plan with `bounded`, inside `role/bounds.ts` (32-block leash, 16 around a base, off buildings, <= 10 deep, only exposed ore unless the group is underground); no chests, no foreign furnaces |

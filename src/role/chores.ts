@@ -12,6 +12,12 @@ export const GATHER_BACKOFF_MAX_MS = 15 * 60_000;
 /** Animals do wander into view, and looking for them is cheap. */
 export const FOOD_BACKOFF_MS = 60_000;
 
+/** Below this health it takes it easy near the players while it heals, instead of walking into the next fight. */
+export const REST_HEALTH = 12;
+/** Health comes back by itself from this much food up. */
+const HEALING_FOOD = 18;
+/** After asking for food the bot stays put this long, so somebody can hand it over. */
+export const FOOD_WAIT_MS = 20_000;
 /** A chat this recent means someone is talking to the bot: stay put rather than wander off. */
 export const TALK_QUIET_MS = 45_000;
 
@@ -58,6 +64,8 @@ export interface RoleView {
   lastTalkAt: number;
   /** The bot asked for food a moment ago: whatever food turns up on the ground is probably for it. */
   askedForFood: boolean;
+  /** ... and so recently that it should wait for an answer. */
+  awaitingFood: boolean;
   /** Surplus to throw out, empty while there is room. */
   surplus: Drop[];
 }
@@ -70,6 +78,15 @@ export function nightChore(v: RoleView, book: ChoreBook): Chore | null {
   return null;
 }
 
+/** Somebody tossed it what it asked for: worth dropping an ordinary chore for, before it despawns or the bot is out of reach. */
+export function pickupChore(v: RoleView, book: ChoreBook): Chore | null {
+  const at = v.obs.foodOnGround;
+  return v.askedForFood && at && book.ready("pickup", v.now) ? { kind: "pickup", key: "pickup", label: "picking up some food", at } : null;
+}
+
+/** Badly hurt, and healing (or able to eat until it does): waiting helps. Without food it has to go and find some. */
+export const recovering = (o: RoleObs): boolean => o.health < REST_HEALTH && (o.food >= HEALING_FOOD || o.foodHeld > 0);
+
 const chore = (kind: ChoreKind, label: string, key: string = kind): Chore => ({ kind, key, label });
 
 export function selectChore(v: RoleView, book: ChoreBook): Chore | null {
@@ -79,10 +96,11 @@ export function selectChore(v: RoleView, book: ChoreBook): Chore | null {
   if (leashDistance(v.obs.self, v.anchor) > SOFT_RADIUS) {
     return pick(chore("return", v.anchor.kind === "lost" ? `looking for ${v.anchor.name}` : "heading back to the group"));
   }
-  const night = nightChore(v, book);
-  if (night) return night;
+  const first = nightChore(v, book) ?? pickupChore(v, book);
+  if (first) return first;
   const o = v.obs;
-  if (v.askedForFood && o.foodOnGround && book.ready("pickup", v.now)) return { kind: "pickup", key: "pickup", label: "picking up some food", at: o.foodOnGround };
+  if (v.awaitingFood && o.foodHeld === 0) return null;
+  if (recovering(o)) return null;
   if (o.shelter === "in") return null; // everyone is in for the night: so is the bot
   if (v.now - v.lastTalkAt < TALK_QUIET_MS) return null; // somebody is talking to it
   if (v.surplus.length > 0 && book.ready("tidy", v.now)) return { kind: "tidy", key: "tidy", label: "throwing out some junk", drops: v.surplus };

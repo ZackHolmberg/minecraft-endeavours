@@ -10,7 +10,7 @@
 import type { ChoreWork } from "../jobs/runner.js";
 import type { Job } from "../jobs/types.js";
 import type { TelemetryInput } from "../observability/telemetry.js";
-import { ChoreBook, FOOD_BACKOFF_MS, GATHER_BACKOFF_MAX_MS, GATHER_BACKOFF_MS, ITEMS_KEY, nightChore, selectChore, type RoleView } from "./chores.js";
+import { ChoreBook, FOOD_BACKOFF_MS, FOOD_WAIT_MS, GATHER_BACKOFF_MAX_MS, GATHER_BACKOFF_MS, ITEMS_KEY, nightChore, pickupChore, recovering, selectChore, type RoleView } from "./chores.js";
 import { GroupTracker, HARD_RADIUS, SOFT_RADIUS, leashDistance, type Anchor } from "./group.js";
 import { FOOD_ASK } from "./needs.js";
 import { surplus, updateGained } from "./tidy.js";
@@ -169,7 +169,8 @@ export class RoleController {
       this.busyUntil = now + JOIN_GRACE_MS;
     }
     this.anchor = this.group.update(now, obs.visible, obs.online, obs.partner);
-    const view: RoleView = { now, obs, anchor: this.anchor, lastTalkAt: this.deps.lastTalkAt(), askedForFood: now - this.hungryEventAt < HUNGRY_EVENT_GAP_MS, surplus: surplus(obs.inventory, this.gained, obs.freeSlots) };
+    const sinceAsked = now - this.hungryEventAt;
+    const view: RoleView = { now, obs, anchor: this.anchor, lastTalkAt: this.deps.lastTalkAt(), askedForFood: sinceAsked < HUNGRY_EVENT_GAP_MS, awaitingFood: sinceAsked < FOOD_WAIT_MS, surplus: surplus(obs.inventory, this.gained, obs.freeSlots) };
     this.maybeNotifyLost(now);
 
     const hard = this.hardPause(obs, now);
@@ -195,8 +196,8 @@ export class RoleController {
     if (this.active) {
       const c = this.active.chore;
       const dist = leashDistance(obs.self, this.anchor);
-      const night = ORDINARY.has(c.kind) ? nightChore(view, this.book) : null;
-      if (night && this.deps.runner.isChoreRunning()) return void (await this.deps.runner.cancel(night.label));
+      const better = ORDINARY.has(c.kind) ? nightChore(view, this.book) ?? pickupChore(view, this.book) : null;
+      if (better && this.deps.runner.isChoreRunning()) return void (await this.deps.runner.cancel(better.label));
       if (c.kind !== "return" && c.kind !== "guard" && dist > HARD_RADIUS && this.deps.runner.isChoreRunning()) {
         console.log(`[${this.deps.username}] role: dropping "${c.label}", the group is ${Number.isFinite(dist) ? `${Math.round(dist)} blocks away` : "out of view"}`);
         await this.deps.runner.cancel("the group moved away");
@@ -209,8 +210,8 @@ export class RoleController {
       this.statusText = paused;
       return;
     }
-    this.maybeAskForFood(obs, now);
-    this.statusText = this.anchor.kind === "none" ? "nobody around, waiting" : obs.shelter === "in" ? "inside with the group for the night" : "idle near the group";
+    if (this.maybeAskForFood(obs, now)) return; // and wait for an answer
+    this.statusText = this.anchor.kind === "none" ? "nobody around, waiting" : obs.shelter === "in" ? "inside with the group for the night" : recovering(obs) ? "badly hurt, resting near the group" : "idle near the group";
     const chore = selectChore(view, this.book);
     if (chore) await this.begin(chore, view);
   }
@@ -291,10 +292,11 @@ export class RoleController {
   }
 
   /** Only once it has looked and found nothing (the food chore is backing off). */
-  private maybeAskForFood(obs: RoleObs, now: number): void {
-    if (obs.food > FOOD_ASK || obs.foodHeld > 0 || this.anchor.kind !== "group" || this.book.ready("food", now) || now - this.hungryEventAt < HUNGRY_EVENT_GAP_MS) return;
+  private maybeAskForFood(obs: RoleObs, now: number): boolean {
+    if (obs.food > FOOD_ASK || obs.foodHeld > 0 || this.anchor.kind !== "group" || this.book.ready("food", now) || now - this.hungryEventAt < HUNGRY_EVENT_GAP_MS) return false;
     this.hungryEventAt = now;
     this.event("hungry", `[role] hungry: food ${Math.round(obs.food)}/20, nothing to eat on me and no animals I may hunt within ${SOFT_RADIUS} blocks. Only ask the players in chat; don't hunt or gather for this (I keep looking by myself, and I pick up food that is tossed to me)`);
+    return true;
   }
 
   private event(what: string, text: string): void {

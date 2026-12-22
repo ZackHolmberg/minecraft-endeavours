@@ -11,7 +11,8 @@
 - `attack` by kind ("cow") now passes over named, leashed, boated and baby animals for requested attacks too; naming the pet still works.
 
 - **Shooters** (skeletons, pillagers, witches ...) count as a threat within 12 blocks instead of 8: they fire from outside the smaller radius.
-- **Badly hurt** (health 8 or less) it retreats, and runs when standing next to a player doesn't stop the hits.
+- **Badly hurt** (below 12) it rests near the group while it heals; at 8 or less it retreats, and runs when standing next to a player doesn't stop the hits.
+- **After asking for food** it waits 20 s for an answer, and drops a chore to pick up food it asked for.
 
 - **Creepers** keep to the player they picked, whoever hits them. The bot hits one until it hisses, and gets clear only if it is the bot the creeper is after.
 - **Drowned with tridents** throw for about 8 damage: it runs to dry ground out of their range, and swims after no drowned.
