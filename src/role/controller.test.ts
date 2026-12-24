@@ -426,9 +426,17 @@ describe("role levels", () => {
     h.progress.add("survivalist", 29.5);
     const done = { status: "done", requestedBy: "Alex", kind: "achieve", startedAt: h.now - 5 * MIN, endedAt: h.now } as Job;
     h.ctl.creditRequest(done);
-    expect(h.notes).toEqual(["[role] level up: you're a level 2 survivalist now (10% chance of double drops from mobs), from working with the players"]);
     expect(h.synced).toBe(1);
+    // the model is still busy telling about the job: the news waits until it is done and has had a moment
+    h.busy = true;
+    await h.tick();
+    h.busy = false;
+    await h.tick(1000);
+    expect(h.notes).toEqual([]);
+    await h.tick(RESUME_GRACE_MS);
+    expect(h.notes).toEqual(["[role] level up: you're a level 2 survivalist now (10% chance of double drops from mobs), from working with the players"]);
     h.ctl.creditRequest(done);
+    await h.tick(RESUME_GRACE_MS);
     expect(h.notes).toHaveLength(1);
     expect(h.ctl.levelText()).toBe("level 2 (10% chance of double drops from mobs)");
     expect(h.events.filter((e) => e.kind === "role_xp")).toHaveLength(2);

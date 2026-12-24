@@ -110,6 +110,8 @@ export class RoleController {
   private firstSeenAt: number | null = null;
   private noticeAt = 0;
   private lastStepAt = 0;
+  /** A level reached, not told yet. It comes with the end of a job, and in one breath with that the model only talks about the job. */
+  private levelNews: string | null = null;
   /** What the role's own chores brought in and is still in the bag. */
   private readonly gained: Record<string, number> = {};
   private standDownUntil = 0;
@@ -164,7 +166,7 @@ export class RoleController {
     this.deps.record({ kind: "role_xp", role, xp: Math.round(xp * 100) / 100, total: progress.total(role), level: progress.level(role), why });
     if (reached === null) return;
     if (role === this.state.role) this.deps.perksChanged?.();
-    this.event("level_up", `[role] level up: you're a level ${reached} ${role} now${this.deps.perksActive?.() ? ` (${perkText(role, reached)})` : ""}, from working with the players`);
+    this.levelNews = `[role] level up: you're a level ${reached} ${role} now${this.deps.perksActive?.() ? ` (${perkText(role, reached)})` : ""}, from working with the players`;
   }
 
   /** What the role is doing right now, for the context block; null when no role is on. */
@@ -236,6 +238,10 @@ export class RoleController {
     this.send(policy.notes(view, this.deps.runner.hasRequestedJob() || now < this.standDownUntil));
 
     const hard = this.hardPause(obs, now);
+    if (this.levelNews && !hard && this.active?.chore.kind !== "guard" && !this.softPause(now)) {
+      this.event("level_up", this.levelNews);
+      this.levelNews = null;
+    }
     if (!hard && this.active?.chore.kind !== "guard") {
       const threat = this.deps.threat(members);
       if (threat && (threat.urgent || !this.active || !HEADING_BACK.has(this.active.chore.kind)) && this.book.ready("guard", now)) {

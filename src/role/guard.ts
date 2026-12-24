@@ -126,7 +126,7 @@ export function decideGuard(v: GuardView): GuardAction | null {
     else if (near > (SHOOTERS.has(mob.name) ? SHOOTER_RADIUS : PROTECT_RADIUS)) continue;
 
     // hurt and outnumbered: a mob on us (or one we'd have to run at) is a reason to fall back, not to fight
-    if (v.health <= RETREAT_HEALTH) return { kind: "flee", mob, why: `low health (${Math.round(v.health)}/20)` };
+    if (v.health <= RETREAT_HEALTH) return { kind: "flee", mob, why: `low health (${Math.round(v.health)})` };
     const score = (hurt ? 100 : 0) - near - fromBot * 0.25;
     if (!best || score > best.score) best = { action: { kind: "fight", mob, protect, why: hurt ? `it hurt ${hurt.victim}` : protect ? `it is ${Math.round(near)} blocks from ${protect}` : "it is close to me" }, score };
   }
