@@ -109,6 +109,16 @@ One instruction, then the Tester stays put. The plains site is levelled to open 
 | miner.house | home given by coordinates is a house: mines clear of it, uses the chest inside, breaks nothing |
 | miner.scratch | empty bag, 20 min, natural mobs: own tools, >= 25 blocks down, ore found, alive |
 
+### Role perks (`--suite perks`, `scenarios/perks.ts`)
+
+Need the datapack ([ROLE_PERKS.md](ROLE_PERKS.md)). The bot starts with a level from `botMemory`. `npm run perks:check` measures every loot table and the health steps without a model, in about a minute.
+
+| id | what must hold |
+|---|---|
+| perks.miner_ore | level 10: more raw iron than ore broken, XP for the request, says its level when asked, perk gone with the role |
+| perks.level_up | one request away from level 2: server has level 2, one level-up event, mentioned in chat |
+| perks.hearts | level 10: max health 24, heals to it, still backs off at 7 health, 24 again after dying |
+
 ## Harness additions needed (additive to types.ts)
 - `placedBlocks(box)`: count of positions in box that changed air/replaceable → solid since setup ended (Tester `blockUpdate` tracking, like `protect`).
 - `foodLevel(player)`, `timeOfDay()` via RCON (`data get entity … foodLevel`, `time query daytime`).

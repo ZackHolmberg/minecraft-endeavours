@@ -6,7 +6,7 @@ Black-box benchmark for the Minecraft bot. It scores any bot checkout (frozen v1
 
 ```bash
 # test server must be up (worktree: ./scripts/start.sh; see v2/TEST_SERVER.md)
-npm run eval -- --bot-dir <checkout> --label <name> [--only "t1.*,t2.door_house"] [--repeat N] [--out dir] [--no-reset] [--timeout-scale 0.1] [--suite core|stretch|role|farmer|miner|all] [--dry]
+npm run eval -- --bot-dir <checkout> --label <name> [--only "t1.*,t2.door_house"] [--repeat N] [--out dir] [--no-reset] [--timeout-scale 0.1] [--suite core|stretch|role|farmer|miner|perks|all] [--dry]
 npm run eval:compare -- v2/runs/<A> v2/runs/<B>     # markdown deltas to stdout
 npm run typecheck
 ```

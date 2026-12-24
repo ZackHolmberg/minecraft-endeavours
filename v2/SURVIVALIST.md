@@ -26,6 +26,8 @@
 
 Nights without armor are still the riskiest part: rerun `role.soak` and `role.night_out` after changing the guard.
 
+Levels, extra drops and extra hearts: [ROLE_PERKS.md](ROLE_PERKS.md).
+
 28 repeatable scenarios: `npm run eval -- --suite role ...`, listed in [SCENARIOS.md](SCENARIOS.md) *Survivalist role*.
 
 Not covered: several bots at once, a dungeon found underground, and naturally generated structures (the finds are tested with a few of their blocks placed by hand). A player who teleports far away isn't found: it only knows where it last saw them.

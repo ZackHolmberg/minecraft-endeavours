@@ -197,7 +197,9 @@ src/
                      follow + night + pocket (pure), steps/ (gather craft smelt withdraw place-station build deliver follow night classify)
   role/              controller (tick, pre-emption, events), group + chores + needs + bounds + guard + noticer + indoors + tidy (pure),
                      guard-fight, work, item-work, bedtime, look-around (bot-bound), wire, tools (setRole),
-                     policy (what differs per role) + survivalist/ farmer/ miner/, site/ (travel, store, night: roles tied to a place)
+                     policy (what differs per role) + survivalist/ farmer/ miner/, site/ (travel, store, night: roles tied to a place),
+                     progress (XP and levels, pure) + perk-sync (tells the server)
+  perks/             numbers, tables, functions (pure) + jar, install: the role-perks datapack (v2/ROLE_PERKS.md)
   planner/           plan (pure), recipes (minecraft-data adapter), knowledge/ (smelting fuel tools ores wood stations tags), cli
   build/             blueprints, site, support, materials, prepare, types (all pure)
   skills/            registry (tool list + descriptions), harness, one module per category, pathfinder-config, navigation, doors, structure-guard,

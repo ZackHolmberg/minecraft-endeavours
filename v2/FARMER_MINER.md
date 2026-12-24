@@ -64,6 +64,10 @@ Item chores of these two use `ItemWorker.roam`: 48 blocks around the bot instead
 - **Bag at home:** everything goes in the chest except tools, armor, food, 16 coal, 8 logs, 32 cobblestone, and 3 raw iron until it has made its iron pickaxe.
 - Kit before going down: 2 pickaxes are a must, and something to eat unless it is well fed (18+); sword, axe, 8 logs, 16 torches and 6 food if it can get them.
 
+## Levels
+
+Both roles level up by working with players, for more crops and ores: [ROLE_PERKS.md](ROLE_PERKS.md).
+
 ## Events for the model
 
 | event | when | at most |

@@ -34,6 +34,10 @@ docker compose logs -f
 
 All settings live in `.env`. Edit it and run `docker compose up -d` to apply changes.
 
+### Role perks (optional)
+
+Bots with a role (survivalist, farmer, miner) level up by working with players, and get better drops for it. To switch the bonuses on, run `npm run perks:install` and restart the server; do that again after a Minecraft update. Details: [v2/ROLE_PERKS.md](v2/ROLE_PERKS.md).
+
 ## Connecting
 
 ### From the same machine (localhost)
