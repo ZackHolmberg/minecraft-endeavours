@@ -1,6 +1,6 @@
 /** Spawns / stops the bot under test as a separate process (black-box). */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import yaml from "js-yaml";
 
@@ -40,6 +40,12 @@ export function inspectBotDir(botDir: string): BotDirInfo {
 export function wipeBotState(info: BotDirInfo): void {
   rmSync(join(info.dir, "data/orchestrator/memory"), { recursive: true, force: true });
   rmSync(join(info.dir, ".bot-runtime"), { recursive: true, force: true });
+}
+
+export function writeBotMemory(info: BotDirInfo, files: Record<string, unknown>): void {
+  const dir = join(info.dir, "data/orchestrator/memory", info.username);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, data] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(data));
 }
 
 const WINDOWS = process.platform === "win32";

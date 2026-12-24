@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { installPerks } from "../perks/install.js";
 import { PRISTINE_DIR, REPO_ROOT, WORLD_DIRS, makeRcon, sleep, testServerEnv } from "./env.js";
 
 const exec = promisify(execFile);
@@ -79,7 +80,8 @@ export function hasPristine(): boolean {
   return existsSync(join(PRISTINE_DIR, "world")) && readdirSync(PRISTINE_DIR).length > 0;
 }
 
-export async function restorePristine(): Promise<void> {
+/** `bots`: who gets the role perks (v2/ROLE_PERKS.md); their datapack lives in the world folder this replaces. */
+export async function restorePristine(bots: readonly string[] = []): Promise<void> {
   if (!hasPristine()) throw new Error("no pristine snapshot; run `tsx src/eval/world.ts snapshot` (after scouting)");
   await stopServer();
   try {
@@ -89,6 +91,7 @@ export async function restorePristine(): Promise<void> {
       const src = join(PRISTINE_DIR, d);
       if (existsSync(src)) cpSync(src, dst, { recursive: true });
     }
+    if (bots.length > 0) installPerks(join(REPO_ROOT, "data"), bots, testServerEnv().version);
   } finally {
     await startServer();
   }
@@ -97,7 +100,7 @@ export async function restorePristine(): Promise<void> {
 // CLI: tsx src/eval/world.ts snapshot|restore
 if (process.argv[1]?.endsWith("world.ts")) {
   const cmd = process.argv[2];
-  const run = cmd === "snapshot" ? snapshotPristine : cmd === "restore" ? restorePristine : null;
+  const run = cmd === "snapshot" ? snapshotPristine : cmd === "restore" ? () => restorePristine() : null;
   if (!run) {
     console.error("usage: tsx src/eval/world.ts snapshot|restore");
     process.exit(2);

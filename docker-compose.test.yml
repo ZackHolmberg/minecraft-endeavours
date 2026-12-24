@@ -22,7 +22,7 @@ services:
       MOTD: "Steve v2 test server"
       DIFFICULTY: ${DIFFICULTY:-normal}
       GAMEMODE: survival
-      LEVEL_SEED: ${LEVEL_SEED:-}
+      SEED: ${LEVEL_SEED:-}
       ONLINE_MODE: "false"
       # Loopback-only server; whitelist off so eval players/bots can join freely.
       ENABLE_WHITELIST: "false"

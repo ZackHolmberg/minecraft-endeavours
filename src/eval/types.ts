@@ -23,8 +23,8 @@ export interface Box {
 }
 
 export type Tier = 1 | 2 | 3 | 4;
-export type Suite = "core" | "stretch" | "role" | "farmer" | "miner";
-export const SUITES: readonly Suite[] = ["core", "stretch", "role", "farmer", "miner"];
+export type Suite = "core" | "stretch" | "role" | "farmer" | "miner" | "perks";
+export const SUITES: readonly Suite[] = ["core", "stretch", "role", "farmer", "miner", "perks"];
 
 export type Category =
   | "gather"
@@ -72,6 +72,8 @@ export interface Scenario {
   suite?: Suite;
   /** Extra environment for this scenario's bot, e.g. to switch an optional behaviour on. */
   botEnv?: Record<string, string>;
+  /** Files in the bot's (otherwise wiped) memory folder when it starts, by name; written as JSON. */
+  botMemory?: Record<string, unknown>;
   /** Bot chat lines above this count = chat-spam violation (default 8). */
   maxBotChats?: number;
   /** World/inventory setup after the standard reset. Register player builds with ctx.protect(). */

@@ -5,7 +5,7 @@
  */
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { BotProcess, inspectBotDir, wipeBotState, type BotDirInfo } from "./bot-process.js";
+import { BotProcess, inspectBotDir, wipeBotState, writeBotMemory, type BotDirInfo } from "./bot-process.js";
 import { EvalContext } from "./ctx.js";
 import { REPO_ROOT, makeRcon, sleep, testServerEnv, type TestServerEnv } from "./env.js";
 import type { Rcon } from "./rcon.js";
@@ -186,6 +186,7 @@ async function runScenario(h: Harness, sc: Scenario, repeat: number): Promise<Sc
 
     // Fresh bot state + make sure no stale session is on the server.
     wipeBotState(h.info);
+    if (sc.botMemory) writeBotMemory(h.info, sc.botMemory);
     if (await botOnline(h)) {
       await rcon.command(`kick ${bot}`);
       await waitFor(async () => !(await botOnline(h)), 15_000);
@@ -399,7 +400,7 @@ async function main(): Promise<void> {
   const tester = new Tester(env.host, env.port, env.version, "Tester", info.username);
   const h: Harness = { args, info, env, rcon, tester, out, sites };
   if (args.dry) {
-    if (!args.noReset) await restorePristine();
+    if (!args.noReset) await restorePristine([h.info.username]);
     await rcon.connect();
     const dummy = new Tester(env.host, env.port, env.version, info.username, "Tester", false);
     await h.tester.connect();
@@ -427,7 +428,7 @@ async function main(): Promise<void> {
       console.log(`[eval] repeat ${rep}: restoring pristine world...`);
       tester.end();
       rcon.close();
-      await restorePristine();
+      await restorePristine([h.info.username]);
     }
     for (const sc of selected) {
       console.log(`[eval] ${sc.id} (rep ${rep}) ...`);
