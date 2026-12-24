@@ -417,7 +417,7 @@ function renderStatusPanel(snap: BotSnapshot): string {
 
   if (bot) {
     lines.push(`{bold}POS{/}      ${bot.position.x.toFixed(1)}, ${bot.position.y.toFixed(1)}, ${bot.position.z.toFixed(1)}  ({gray-fg}${bot.facing}{/})`);
-    lines.push(`{bold}HP/FOOD{/}  ${bot.health}/20  ·  ${bot.food}/20  ({gray-fg}sat ${bot.saturation}{/})`);
+    lines.push(`{bold}HP/FOOD{/}  ${bot.health}/${bot.maxHealth ?? 20}  ·  ${bot.food}/20  ({gray-fg}sat ${bot.saturation}{/})`);
     lines.push(`{bold}TIME{/}     ${bot.time.phase} (${bot.time.timeOfDay})  ·  {bold}WEATHER{/} ${bot.weather}`);
   } else {
     lines.push(`{bold}POS{/}      {gray-fg}—{/}`);

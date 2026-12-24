@@ -19,6 +19,9 @@ import { Guard } from "./guard-fight.js";
 import { ItemWorker } from "./item-work.js";
 import { LookAround } from "./look-around.js";
 import { MinerPolicy } from "./miner/policy.js";
+import { triggerValue } from "../perks/numbers.js";
+import { PerkSync } from "./perk-sync.js";
+import { Progress, type Levels } from "./progress.js";
 import { registerRole, unregisterRole } from "./registry.js";
 import { ROLE_NAMES, type P3, type RoleObs, type SeenPlayer } from "./types.js";
 import { createChoreWork } from "./work.js";
@@ -82,10 +85,15 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
     if (source && entity?.type === "player" && entity !== bot.entity && entity.username && !bots.has(entity.username)) guard.noteHurt(entity.username, source);
   });
   const items = new ItemWorker(bot, username);
-  const ctl = new RoleController({
+  const levelsPath = memoryFileFor(username, "role-levels.json");
+  const progress = new Progress(() => loadJson<{ xp: Levels }>(levelsPath), (s) => saveJsonAtomic(levelsPath, s));
+  const ctl: RoleController = new RoleController({
     username,
     runner,
     policies: [new FarmerPolicy(bot, username, items), new MinerPolicy(bot, username, items)],
+    progress,
+    perksChanged: () => void perks.push(),
+    perksActive: () => perks.installed === true,
     observe: () => observeRole(bot, bots, night),
     // a tool running outside a job belongs to a Haiku task (a chore's own steps run inside one)
     agentBusy: () => getAgent(username)?.isBusy() === true,
@@ -103,6 +111,7 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
     record: (e) => {
       recordEvent(username, e);
       if (e.kind === "role_chore") console.log(`[${username}] role chore ${e.phase}: ${e.label}${e.outcome ? ` — ${e.outcome} (${Math.round(e.durationMs / 1000)}s)` : ""}`);
+      else if (e.kind === "role_xp") console.log(`[${username}] role xp: ${e.role} +${e.xp} (${e.why}), ${e.total} in all, level ${e.level}`);
       else if (e.kind === "role_event") console.log(`[${username}] role event ${e.event}: ${e.detail}`);
     },
     load: () => {
@@ -111,6 +120,7 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
     },
     save: (s) => saveJsonAtomic(path, s),
   });
+  const perks = new PerkSync(bot, username, () => triggerValue(ctl.role(), ctl.level()));
   registerRole(username, ctl);
   const timer = setInterval(() => void ctl.tick(), TICK_MS);
   bot.once("end", () => {

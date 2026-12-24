@@ -3,6 +3,7 @@ import type { Job } from "../jobs/types.js";
 import type { TelemetryInput } from "../observability/telemetry.js";
 import { FOOD_WAIT_MS, GATHER_BACKOFF_MS, choreBackoffMs } from "./chores.js";
 import { HUNGRY_EVENT_GAP_MS, JOIN_GRACE_MS, LOST_EVENT_AFTER_MS, RESUME_GRACE_MS, RoleController, STOP_STAND_DOWN_MS, WANDER_REST_MS, type ChoreRunner, type RoleState } from "./controller.js";
+import { Progress } from "./progress.js";
 import type { Chore, RoleObs } from "./types.js";
 
 /** Nothing left to gather: these tests are about the loop, not the needs. */
@@ -25,6 +26,8 @@ function rig(over: Partial<RoleObs> = {}, saved: RoleState | null = { role: "sur
     notes: [] as string[],
     events: [] as TelemetryInput[],
     saves: [] as RoleState[],
+    progress: new Progress(() => null, () => {}),
+    synced: 0,
     end: null as null | ((status: Job["status"]) => Promise<void>),
     ctl: null as never as RoleController,
     settled: true,
@@ -80,6 +83,9 @@ function rig(over: Partial<RoleObs> = {}, saved: RoleState | null = { role: "sur
     notify: (t) => h.notes.push(t),
     record: (e) => h.events.push(e),
     load: () => saved,
+    progress: h.progress,
+    perksChanged: () => void h.synced++,
+    perksActive: () => true,
     save: (s) => h.saves.push(s),
     now: () => h.now,
     rand: () => 0,
@@ -382,5 +388,60 @@ describe("RoleController", () => {
     back.threat = { label: "fighting a zombie", urgent: true };
     await back.tick();
     expect(back.started).toHaveLength(2);
+  });
+});
+
+describe("role levels", () => {
+  const MIN = 60_000;
+  /** Works on whatever chore it starts for a while, half a second at a time like the real thing. */
+  async function work(h: ReturnType<typeof rig>, ms: number, status: Job["status"] = "done") {
+    await h.tick();
+    expect(h.chores.at(-1)?.kind).toBe("gather");
+    for (let t = 0; t < ms; t += 500) await h.tick(500);
+    await h.end!(status);
+  }
+  const needy = { inventory: {} };
+
+  it("earns XP for work with a player near, not for work alone", async () => {
+    const h = rig(needy);
+    await work(h, 3 * MIN);
+    expect(h.progress.total("survivalist")).toBeCloseTo(3, 1);
+    const far = rig({ ...needy, visible: [{ name: "Alex", pos: { x: 5, y: 64, z: 0 } }] });
+    await far.tick();
+    far.obs = { ...far.obs!, visible: [] };
+    for (let t = 0; t < 20_000; t += 500) await far.tick(500);
+    await far.end?.("done");
+    expect(far.progress.total("survivalist")).toBeLessThan(0.1);
+  });
+  it("counts a chore that was called off, not one that failed", async () => {
+    const h = rig(needy);
+    await work(h, MIN, "cancelled");
+    expect(h.progress.total("survivalist")).toBeCloseTo(1, 1);
+    const f = rig(needy);
+    await work(f, MIN, "failed");
+    expect(f.progress.total("survivalist")).toBe(0);
+  });
+  it("announces a level once and tells the server", async () => {
+    const h = rig(needy);
+    h.progress.add("survivalist", 29.5);
+    const done = { status: "done", requestedBy: "Alex", kind: "achieve", startedAt: h.now - 5 * MIN, endedAt: h.now } as Job;
+    h.ctl.creditRequest(done);
+    expect(h.notes).toEqual(["[role] level up: you're a level 2 survivalist now (10% chance of double drops from mobs), from working with the players"]);
+    expect(h.synced).toBe(1);
+    h.ctl.creditRequest(done);
+    expect(h.notes).toHaveLength(1);
+    expect(h.ctl.levelText()).toBe("level 2 (10% chance of double drops from mobs)");
+    expect(h.events.filter((e) => e.kind === "role_xp")).toHaveLength(2);
+  });
+  it("credits nobody while no role is on, and tells the server when that changes", async () => {
+    const h = rig(needy, null);
+    h.ctl.creditRequest({ status: "done", requestedBy: "Alex", kind: "achieve", startedAt: 0, endedAt: 5 * MIN } as Job);
+    expect(h.events.filter((e) => e.kind === "role_xp")).toEqual([]);
+    expect([h.ctl.level(), h.ctl.levelText()]).toEqual([0, null]);
+    await h.ctl.setRole("survivalist");
+    await h.ctl.setRole("survivalist");
+    expect(h.synced).toBe(1);
+    await h.ctl.setRole(null);
+    expect(h.synced).toBe(2);
   });
 });

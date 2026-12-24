@@ -125,7 +125,7 @@ export type TelemetryEvent =
       reflex: ReflexName;
       detail: string;
     })
-  | (TelemetryBase & { kind: "hurt"; health: number; by: string | null; cause?: string })
+  | (TelemetryBase & { kind: "hurt"; health: number; /** Absent = 20. */ maxHealth?: number; by: string | null; cause?: string })
   | (TelemetryBase & { kind: "death"; pos: Vec; cause: string })
   // ── Chat / routing ────────────────────────────────────────────────────
   | (TelemetryBase & {
@@ -197,6 +197,16 @@ export type TelemetryEvent =
       kind: "role_event"; // something the role told the model about
       event: string;
       detail: string;
+    })
+  | (TelemetryBase & {
+      kind: "role_xp"; // v2/ROLE_PERKS.md
+      role: string;
+      xp: number;
+      /** XP and level of that role afterwards. */
+      total: number;
+      level: number;
+      /** "request", or the kind of chore. */
+      why: string;
     })
   | (TelemetryBase & {
       kind: "rate_limit";

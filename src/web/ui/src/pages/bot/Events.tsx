@@ -53,7 +53,7 @@ export function describe(e: TelemetryEvent): Described {
     case "reflex":
       return { icon: <IZap />, tone: e.reflex === "defend" || e.reflex === "surface" ? "warn" : "info", title: `Reflex: ${e.reflex}`, detail: e.detail };
     case "hurt":
-      return { icon: <IHeart />, tone: e.health <= 6 ? "bad" : "warn", title: `Hurt${e.by ? ` by ${e.by}` : e.cause ? ` (${e.cause})` : ""}`, detail: `health ${e.health}/20` };
+      return { icon: <IHeart />, tone: e.health <= 6 ? "bad" : "warn", title: `Hurt${e.by ? ` by ${e.by}` : e.cause ? ` (${e.cause})` : ""}`, detail: `health ${e.health}/${e.maxHealth ?? 20}` };
     case "death":
       return { icon: <ISkull />, tone: "bad", title: `Died: ${e.cause}`, detail: fmtPos(e.pos) };
     case "connection":
@@ -74,6 +74,8 @@ export function describe(e: TelemetryEvent): Described {
       return { icon: <IBot />, tone: "", title: `On its own: ${e.label}${e.phase === "end" ? ` (${e.outcome ?? "ended"})` : ""}`, detail: e.phase === "end" ? fmtMs(e.durationMs) : undefined };
     case "role_event":
       return { icon: <IBot />, tone: "info", title: `Role: ${e.event}`, detail: e.detail };
+    case "role_xp":
+      return { icon: <IBot />, tone: "", title: `${e.role} +${e.xp} XP (${e.why})`, detail: `level ${e.level}, ${e.total} XP in all` };
     case "chat_in":
       return { icon: <IChat />, tone: "", title: `Chat from ${e.player}` };
     case "chat_out":

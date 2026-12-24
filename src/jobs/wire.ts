@@ -14,6 +14,7 @@ import { clearReserved, reservedSnapshot, setReserved } from "../state/reservati
 import { formatJobEvent } from "./describe.js";
 import { createExplorer, createRelocator } from "./explore.js";
 import { buildLedgerFor, ledgerFor } from "./ledger.js";
+import { getRole } from "../role/registry.js";
 import { registerJobRequesterProbe } from "../orchestrator/chat-router.js";
 import { registerJobRunner, unregisterJobRunner } from "./registry.js";
 import { JobRunner } from "./runner.js";
@@ -146,6 +147,7 @@ export async function attachJobRunner(bot: Bot, username: string, state: BotStat
         // A player who walked away makes the hand-over fail even though the bot holds the items: not a goal failure.
         if (!(job.handoverFailed && job.failure?.kind === "unreachable")) ledgerFor(username).recordFailure(job.generic ?? job.goals, job.failure?.kind ?? "internal");
       } else if (job.status === "done") ledgerFor(username).recordSuccess(job.generic ?? job.goals);
+      getRole(username)?.creditRequest(job);
       const text = formatJobEvent(job);
       if (text) getAgent(username)?.pushJobEvent(text);
     },

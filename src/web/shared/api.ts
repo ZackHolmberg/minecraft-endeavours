@@ -71,6 +71,8 @@ export interface StatusResponse {
       username: string;
       connection: string;
       health: number | null;
+      /** Absent or null = 20. */
+      maxHealth?: number | null;
       food: number | null;
       currentTool: string | null;
       currentTask: string | null;

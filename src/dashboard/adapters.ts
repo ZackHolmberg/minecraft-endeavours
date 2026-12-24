@@ -200,11 +200,12 @@ export function describeEvent(e: TelemetryEvent): NotableView | null {
       case "death":
         return n("red", `DEATH ${e.cause} @ ${fmtVec(e.pos)}`);
       case "hurt":
-        return e.health <= 6 ? n("red", `low health ${e.health}/20${e.by ? ` (by ${e.by})` : e.cause ? ` (${e.cause})` : ""}`) : n("gray", `hurt → ${e.health}/20${e.by ? ` by ${e.by}` : e.cause ? ` (${e.cause})` : ""}`);
+        return e.health <= 6 ? n("red", `low health ${e.health}/${e.maxHealth ?? 20}${e.by ? ` (by ${e.by})` : e.cause ? ` (${e.cause})` : ""}`) : n("gray", `hurt → ${e.health}/${e.maxHealth ?? 20}${e.by ? ` by ${e.by}` : e.cause ? ` (${e.cause})` : ""}`);
       case "chat_in":
         return e.isStop ? n("yellow", `stop from ${e.player}`) : null;
       case "chat_out":
       case "role_chore":
+      case "role_xp":
         return null;
       case "role_event":
         return n("gray", `role ${e.event}: ${truncate(e.detail, 60)}`);

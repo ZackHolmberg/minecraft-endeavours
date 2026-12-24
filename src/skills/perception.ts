@@ -8,6 +8,7 @@ import { getBotState } from "../state/index.js";
 import { currentGameMode, type GameMode } from "./game-mode.js";
 import { isTreeLogName, speciesViewScore } from "./tree-felling.js";
 import type { SkillResult } from "./types.js";
+import { maxHealth } from "../mineflayer-glue/max-health.js";
 
 const DEFAULT_RADIUS = 16;
 const MAX_BLOCK_GROUPS = 15;
@@ -34,6 +35,7 @@ export interface ObserveSurroundingsState {
   weather: "clear" | "rain" | "thunder";
   status: {
     health: number;
+    maxHealth: number;
     food: number;
     saturation: number;
     experience: number;
@@ -217,6 +219,7 @@ export async function observeSurroundings(
       weather: weather(bot),
       status: {
         health: round2(bot.health),
+        maxHealth: maxHealth(bot),
         food: bot.food,
         saturation: round2(bot.foodSaturation),
         experience: bot.experience.level,

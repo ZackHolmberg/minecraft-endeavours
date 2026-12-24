@@ -66,7 +66,7 @@ export async function buildAgentContext(bot: Bot, opts: { midTask?: boolean } = 
   const doing = role?.status();
   if (role && doing) {
     L.push("");
-    L.push(`# Role: ${role.role()} — ${doing}`);
+    L.push(`# Role: ${role.role()}${role.levelText() ? `, ${role.levelText()}` : ""} — ${doing}`);
   }
   const job = jobContextLines(getJobRunner(bot.username)?.currentRequested() ?? null);
   if (job.length > 0) {
@@ -105,7 +105,7 @@ async function worldLines(bot: Bot, actionHistory = false): Promise<string[]> {
     `position: ${s.position.x} ${s.position.y} ${s.position.z} (${s.dimension}), facing ${s.facing}`,
   );
   L.push(
-    `status: health ${s.status.health}/20, food ${s.status.food}/20, ${s.time.phase}, ${s.weather}` +
+    `status: health ${s.status.health}/${s.status.maxHealth}, food ${s.status.food}/20, ${s.time.phase}, ${s.weather}` +
       `${s.status.isInWater ? ", in water" : ""}${s.status.isOnFire ? ", ON FIRE" : ""}`,
   );
   L.push(`held: ${s.heldItem ? `${s.heldItem.name} x${s.heldItem.count}` : "nothing"}`);

@@ -33,6 +33,7 @@ import { isFlying, stopFlyingNow } from "../skills/flight.js";
 import { currentGameMode, type GameMode } from "../skills/game-mode.js";
 import { stopWalking } from "../skills/pathfinder-config.js";
 import type { BotState } from "../state/index.js";
+import { maxHealth } from "./max-health.js";
 import { watchTeleports } from "./teleport.js";
 
 /**
@@ -246,10 +247,11 @@ export function attachBotEventHooks(
     noteHurt(bot, source);
     const who = source ? source.username ?? source.name ?? "something" : "something";
     const cause = inferHurtCause(bot, source);
-    console.log(`${tag} hurt by ${source ? who : cause} (health ${Math.round(bot.health)}/20)`);
+    console.log(`${tag} hurt by ${source ? who : cause} (health ${Math.round(bot.health)}/${maxHealth(bot)})`);
     recordEvent(username, {
       kind: "hurt",
       health: Math.round((bot.health ?? 0) * 10) / 10,
+      maxHealth: maxHealth(bot),
       by: source ? source.username ?? source.name ?? null : null,
       cause,
     });

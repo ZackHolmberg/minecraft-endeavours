@@ -224,6 +224,7 @@ export class StatusService {
                 username: s.username,
                 connection: String(s.connection?.state ?? "unknown"),
                 health: s.bot?.health ?? null,
+                maxHealth: s.bot?.maxHealth ?? null,
                 food: s.bot?.food ?? null,
                 currentTool: s.state?.currentTool?.name ?? null,
                 currentTask: s.state?.currentTask ?? null,

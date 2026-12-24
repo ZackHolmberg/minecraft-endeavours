@@ -48,6 +48,7 @@ import {
   viewRecentEvents,
 } from "./telemetry.js";
 import type { TelemetryAggregate, TelemetryEvent } from "./telemetry-types.js";
+import { maxHealth } from "../mineflayer-glue/max-health.js";
 
 export interface BotSnapshot {
   username: string;
@@ -118,6 +119,8 @@ export interface BotFields {
   /** Bot's own game mode (mineflayer `bot.game.gameMode`); drives creative-aware skills. */
   gameMode: "survival" | "creative" | "adventure" | "spectator" | "unknown";
   health: number;
+  /** Absent in snapshots of an older bot: 20. */
+  maxHealth?: number;
   food: number;
   saturation: number;
   experience: number;
@@ -202,6 +205,7 @@ function snapshotBotFields(bot: Bot | null): BotFields | null {
     dimension: bot.game?.dimension ?? "unknown",
     gameMode: normalizeGameMode(bot.game?.gameMode),
     health: round2(bot.health ?? 0),
+    maxHealth: maxHealth(bot),
     food: bot.food ?? 0,
     saturation: round2(bot.foodSaturation ?? 0),
     experience: bot.experience?.level ?? 0,

@@ -144,8 +144,8 @@ function BotCard({ d, now }: { d: StatusResponse; now: number }) {
               {bots.length > 1 && <strong>{x.username}</strong>}
               <div class="meter-row">
                 <span class="muted"><IHeart width={14} height={14} /> HP</span>
-                <Meter value={x.health ?? 0} max={20} tone={(x.health ?? 0) <= 6 ? "bad" : (x.health ?? 0) <= 12 ? "warn" : "good"} label="Health" />
-                <span class="tnum">{x.health ?? "—"}/20</span>
+                <Meter value={x.health ?? 0} max={x.maxHealth ?? 20} tone={(x.health ?? 0) <= 6 ? "bad" : (x.health ?? 0) <= 12 ? "warn" : "good"} label="Health" />
+                <span class="tnum">{x.health ?? "—"}/{x.maxHealth ?? 20}</span>
               </div>
               <div class="meter-row">
                 <span class="muted">Food</span>

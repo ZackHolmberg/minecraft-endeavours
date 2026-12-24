@@ -53,8 +53,8 @@ export function LivePanel({ s, now }: { s: BotSnapshot; now: number }) {
             <div class="stack tight">
               <div class="meter-row">
                 <span class="muted">Health</span>
-                <Meter value={b.health} max={20} tone={vitalTone(b.health)} label="Health" />
-                <span class="tnum">{b.health}/20</span>
+                <Meter value={b.health} max={b.maxHealth ?? 20} tone={vitalTone(b.health)} label="Health" />
+                <span class="tnum">{b.health}/{b.maxHealth ?? 20}</span>
               </div>
               <div class="meter-row">
                 <span class="muted">Food</span>

@@ -13,6 +13,7 @@ import type { TelemetryInput } from "../observability/telemetry.js";
 import { ChoreBook, FOOD_BACKOFF_MS, GATHER_BACKOFF_MAX_MS, GATHER_BACKOFF_MS, ITEMS_KEY, type RoleView } from "./chores.js";
 import { HARD_RADIUS, leashDistance } from "./group.js";
 import type { RoleNote, RolePolicy } from "./policy.js";
+import { WORK_CHORES, perkText, playerNear, requestXp, teamXp, type Progress } from "./progress.js";
 import { SurvivalistPolicy } from "./survivalist/policy.js";
 import { updateGained } from "./tidy.js";
 import type { Chore, P3, RoleName, RoleObs, SeenPlayer } from "./types.js";
@@ -33,6 +34,8 @@ const SETTLED_REST_MS = 10_000;
 /** On its way somewhere safe: only what is right on top of the bot is worth stopping for. */
 const HEADING_BACK: ReadonlySet<Chore["kind"]> = new Set(["return", "home"]);
 export const JOIN_GRACE_MS = 8_000;
+/** Longest gap between two ticks that still counts as time spent together. */
+const TOGETHER_STEP_MS = 5_000;
 /** How often to look around for something worth mentioning. */
 const NOTICE_EVERY_MS = 4_000;
 
@@ -74,6 +77,12 @@ export interface RoleDeps {
   save: (s: RoleState) => void;
   /** The roles besides the survivalist (they need a live bot). */
   policies?: readonly RolePolicy[];
+  /** Role levels (v2/ROLE_PERKS.md); without it the role has none. */
+  progress?: Progress;
+  /** The role or its level changed: the server has to know. */
+  perksChanged?: () => void;
+  /** Whether the server gives the bonuses that go with a level. */
+  perksActive?: () => boolean;
   now?: () => number;
   rand?: () => number;
 }
@@ -84,6 +93,10 @@ interface Active {
   over: Promise<void>;
   /** What was in the bag when it began. */
   had: Record<string, number>;
+  /** The role it was begun for; that one gets the credit. */
+  role: RoleName | null;
+  /** Time worked with a player near. */
+  togetherMs: number;
 }
 
 export class RoleController {
@@ -96,6 +109,7 @@ export class RoleController {
   private busyUntil = 0;
   private firstSeenAt: number | null = null;
   private noticeAt = 0;
+  private lastStepAt = 0;
   /** What the role's own chores brought in and is still in the bag. */
   private readonly gained: Record<string, number> = {};
   private standDownUntil = 0;
@@ -124,6 +138,35 @@ export class RoleController {
     return this.policy()?.place?.() ?? null;
   }
 
+  /** The level of the role that is on, 0 when there is none. */
+  level(): number {
+    const { role } = this.state;
+    return role && this.deps.progress ? this.deps.progress.level(role) : 0;
+  }
+
+  /** "level 3 (15% chance of double ore drops)", for the context block; null without a role or levels. */
+  levelText(): string | null {
+    const { role } = this.state;
+    const level = this.level();
+    if (!role || level === 0) return null;
+    return `level ${level}${this.deps.perksActive?.() ? ` (${perkText(role, level)})` : ""}`;
+  }
+
+  /** A job somebody asked for ended: finishing it counts towards the role that is on. */
+  creditRequest(job: Job): void {
+    this.earn(this.state.role, requestXp(job, this.now()), "request");
+  }
+
+  private earn(role: RoleName | null, xp: number, why: string): void {
+    const { progress } = this.deps;
+    if (!role || !progress || !(xp > 0)) return;
+    const reached = progress.add(role, xp);
+    this.deps.record({ kind: "role_xp", role, xp: Math.round(xp * 100) / 100, total: progress.total(role), level: progress.level(role), why });
+    if (reached === null) return;
+    if (role === this.state.role) this.deps.perksChanged?.();
+    this.event("level_up", `[role] level up: you're a level ${reached} ${role} now${this.deps.perksActive?.() ? ` (${perkText(role, reached)})` : ""}, from working with the players`);
+  }
+
   /** What the role is doing right now, for the context block; null when no role is on. */
   status(): string | null {
     if (!this.state.role) return null;
@@ -141,6 +184,7 @@ export class RoleController {
     this.statusText = "";
     this.book.clear();
     this.policy()?.start(at);
+    if (changed) this.deps.perksChanged?.();
     console.log(`[${this.deps.username}] role: ${role ?? "none"}${at ? ` at ${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)}` : ""}`);
     if (!this.active) return;
     // a chore of the old role, or for the old spot, has no point any more (a fight is always finished)
@@ -181,6 +225,9 @@ export class RoleController {
       this.firstSeenAt = now;
       this.busyUntil = now + JOIN_GRACE_MS;
     }
+    const since = Math.min(now - this.lastStepAt, TOGETHER_STEP_MS);
+    this.lastStepAt = now;
+    if (this.active && WORK_CHORES.has(this.active.chore.kind) && playerNear(obs)) this.active.togetherMs += Math.min(since, now - this.active.startedAt);
     const policy = this.policy();
     if (!policy) return;
     const view = policy.view({ now, obs, lastTalkAt: this.deps.lastTalkAt(), gained: this.gained });
@@ -261,7 +308,7 @@ export class RoleController {
     const started = await this.deps.runner.startChore(chore.label, this.policy()?.work?.(chore, view) ?? this.deps.work(chore, view));
     if (!started.ok) return; // a request got in first: the next tick sees it
     updateGained(this.gained, null, view.obs.inventory);
-    const active: Active = { chore, startedAt: view.now, over: Promise.resolve(), had: view.obs.inventory };
+    const active: Active = { chore, startedAt: view.now, over: Promise.resolve(), had: view.obs.inventory, role: this.state.role, togetherMs: 0 };
     active.over = started.ended.then((job) => this.ended(active, job));
     this.active = active;
     this.deps.record({ kind: "role_chore", phase: "start", chore: chore.kind, label: chore.label, outcome: null, durationMs: 0 });
@@ -301,6 +348,7 @@ export class RoleController {
       outcome: job.status === "failed" ? `failed: ${job.failure?.kind ?? "internal"} — ${job.failure?.detail ?? ""}`.slice(0, 200) : job.status,
       durationMs: now - active.startedAt,
     });
+    this.earn(active.role, teamXp(chore.kind, job.status, active.togetherMs), chore.kind);
   }
 
   private send(notes: readonly RoleNote[]): void {
