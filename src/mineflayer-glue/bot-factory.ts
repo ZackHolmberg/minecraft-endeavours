@@ -3,6 +3,7 @@ import { pathfinder } from "mineflayer-pathfinder";
 import { recordEvent, recordEventAll } from "../observability/telemetry.js";
 import type { BotConfig } from "../types.js";
 import { fixBodyWidth } from "./body-width.js";
+import { fixOreDigTime } from "./ore-dig-time.js";
 
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -111,6 +112,7 @@ export function startBotSupervisor(opts: BotSupervisorOptions): BotSupervisor {
     currentBot = bot;
     bot.loadPlugin(pathfinder);
     fixBodyWidth(bot);
+    fixOreDigTime(bot);
 
     onConnect(bot);
 

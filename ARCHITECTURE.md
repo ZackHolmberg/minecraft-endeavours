@@ -91,7 +91,7 @@ mineflayer-pathfinder 2.4.5 (npm pin; master pin is open in ROADMAP). v1 *though
 - **Long searches:** while a search is still running, pathfinder's executor trims the path to the bot each tick, so its node timer never refreshes and it resets as stuck every 3.5 s, restarting the search: a search needing more than ~3.5 s never finishes. `goTo surface` therefore plans the whole route first (`planPath`, 10 s), then walks it in legs of ~20 steps (`routeLegs`), re-planning from where it stands (<=3) after a failed leg or at the end of a partial plan.
 
 ### mineflayer layer
-Raw client + pathfinder, not exposed to Claude. `mineflayer-glue/` is the isolation point (bot factory, reconnect supervisor, `body-width.ts`: the 32-bit half body width of the game itself, without which a bot leaning on a step at x or z = ±2, ±32 or ±512 can never climb it, event hooks: chat dispatch, stop side-channel, container capture, 5 s utility-block scan).
+Raw client + pathfinder, not exposed to Claude. `mineflayer-glue/` is the isolation point (bot factory, reconnect supervisor, `body-width.ts`: the 32-bit half body width of the game itself, without which a bot leaning on a step at x or z = ±2, ±32 or ±512 can never climb it, `ore-dig-time.ts`: pickaxe speed for iron ore, obsidian and the other blocks minecraft-data files under the wrong material, event hooks: chat dispatch, stop side-channel, container capture, 5 s utility-block scan).
 
 ## Runtime & deployment
 
