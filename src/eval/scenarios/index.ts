@@ -9,9 +9,10 @@ import { tier1 } from "./tier1.js";
 import { tier2 } from "./tier2.js";
 import { tier3 } from "./tier3.js";
 import { tier4 } from "./tier4.js";
+import { farmer, miner } from "./unleashed.js";
 
 /** All scenarios, in run order. Add new groups here. */
-export const scenarios: Scenario[] = [...tier1, ...tier2, ...tier3, ...groups, ...polishA, ...polishB, ...polishC, ...polishD, ...tier4, ...role];
+export const scenarios: Scenario[] = [...tier1, ...tier2, ...tier3, ...groups, ...polishA, ...polishB, ...polishC, ...polishD, ...tier4, ...role, ...farmer, ...miner];
 
 const globToRe = (g: string) => new RegExp("^" + g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
 

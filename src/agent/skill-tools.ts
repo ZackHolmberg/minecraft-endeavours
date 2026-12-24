@@ -42,6 +42,7 @@ import {
 import { SKILL_SPECS, type SkillSpec } from "../skills/registry.js";
 import type { SkillResult } from "../skills/types.js";
 import { toClaudeMcpServer } from "./backend/adapters.js";
+import { isRedundantAck, withQuickAck } from "./quick-ack.js";
 
 export const MCP_SERVER_NAME = "minecraft-skills";
 
@@ -168,6 +169,11 @@ function wrapSpec(spec: SkillSpec, sideReply = false): SkillSpec {
 
 async function runWrapped(spec: SkillSpec, bot: Bot, args: unknown, sideReply = false): Promise<SkillResult> {
   if (spec.name === "say" || spec.name === "whisper") {
+    const text = (args as { message?: unknown } | undefined)?.message;
+    if (!sideReply && typeof text === "string" && isRedundantAck(bot.username, text)) {
+      markReply(bot.username);
+      return { ok: true, message: "they already heard an acknowledgement from you; not repeating it" };
+    }
     const result = await spec.run(bot, args);
     if (result.ok) {
       // A side reply answers a different message than the main task; it must not count as the task's reply
@@ -202,7 +208,7 @@ async function runWrapped(spec: SkillSpec, bot: Bot, args: unknown, sideReply = 
     recordEvent(bot.username, { kind: "guard_refusal", tool: spec.name, args: summarizeArgs(args) });
     return { ok: false, message: refusal };
   }
-  return guard.record(key, await spec.run(bot, args));
+  return guard.record(key, await withQuickAck(bot, spec.name, () => spec.run(bot, args)));
 }
 
 /** Fully-qualified allowed-tool names for an arbitrary spec subset. */

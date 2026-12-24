@@ -1,6 +1,6 @@
 # Survivalist role
 
-**Status:** all six slices and the optional rescue rule are built and were tested live on the test server, one bot and one test player (branch `v2-survivalist`). Not built: the shared `Role` interface and the farmer and miner under *Later roles*. What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
+**Status:** all six slices and the optional rescue rule are built and were tested live on the test server, one bot and one test player (branch `v2-roles`, formerly `v2-survivalist`). The farmer and miner under *Later roles* are built too: [FARMER_MINER.md](FARMER_MINER.md). What it does today: [../JOBS.md](../JOBS.md) *Role chores*. The rest of this file is the design; the code differs from it in these points:
 
 - **No drops picked up while wandering**, only food after it asked for some: a dropped item may be somebody's.
 - **Shield:** made after the iron sword, carried in the off hand (unless something else is in it). It is up between the bot's own blows, and against a creeper about to go off that the bot couldn't get clear of. Not used while running from something that shoots.

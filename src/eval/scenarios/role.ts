@@ -7,14 +7,14 @@ import type { CheckResult, Scenario, ScenarioCtx, Vec3 } from "../types.js";
 
 type Part = readonly [pass: boolean, detail: string];
 
-const verdict = (ctx: ScenarioCtx, ...parts: Part[]): void => {
+export const verdict = (ctx: ScenarioCtx, ...parts: Part[]): void => {
   ctx.scratch.verdict = {
     ok: parts.every(([p]) => p),
     score: parts.filter(([p]) => p).length / parts.length,
     detail: parts.map(([p, d]) => `${p ? "ok" : "BAD"}: ${d}`).join("; "),
   } satisfies CheckResult;
 };
-const check = async (ctx: ScenarioCtx): Promise<CheckResult> => (ctx.scratch.verdict as CheckResult | undefined) ?? { ok: false, detail: "script did not finish" };
+export const check = async (ctx: ScenarioCtx): Promise<CheckResult> => (ctx.scratch.verdict as CheckResult | undefined) ?? { ok: false, detail: "script did not finish" };
 
 const base = { tier: 2, category: "role", suite: "role", check } as const;
 const MIN = 60_000;
@@ -27,7 +27,7 @@ const kit = async (ctx: ScenarioCtx, food = true): Promise<void> => {
 };
 
 /** 1.21.9 renamed the rules; the unknown spelling is just refused. */
-const naturalSpawns = async (ctx: ScenarioCtx, on: boolean): Promise<void> => {
+export const naturalSpawns = async (ctx: ScenarioCtx, on: boolean): Promise<void> => {
   await ctx.rcon(`gamerule doMobSpawning ${on}`);
   await ctx.rcon(`gamerule spawn_mobs ${on}`);
 };
@@ -48,8 +48,8 @@ async function roleOn(ctx: ScenarioCtx): Promise<boolean> {
   return false;
 }
 
-const chores = (ctx: ScenarioCtx, kind?: string, since = 0): number => ctx.eventCount("role_chore", (e) => e.phase === "start" && (kind === undefined || e.chore === kind) && Number(e.at) >= since);
-const roleEvents = (ctx: ScenarioCtx, event: string): number => ctx.eventCount("role_event", (e) => e.event === event);
+export const chores = (ctx: ScenarioCtx, kind?: string, since = 0): number => ctx.eventCount("role_chore", (e) => e.phase === "start" && (kind === undefined || e.chore === kind) && Number(e.at) >= since);
+export const roleEvents = (ctx: ScenarioCtx, event: string): number => ctx.eventCount("role_event", (e) => e.event === event);
 const apart = async (ctx: ScenarioCtx): Promise<number> => dist(await ctx.position(ctx.bot), await ctx.position(ctx.tester));
 const isAlive = (ctx: ScenarioCtx, tag: string): Promise<boolean> => ctx.entityExists(`@e[tag=${tag}]`);
 const hp = (ctx: ScenarioCtx, sel: string): Promise<number> => ctx.health(sel);
@@ -67,7 +67,7 @@ async function watch(ctx: ScenarioCtx, ms: number, stop?: () => Promise<boolean>
 }
 
 /** Seconds until `done`, or null after `ms`. */
-async function until(ctx: ScenarioCtx, ms: number, done: () => Promise<boolean>): Promise<number | null> {
+export async function until(ctx: ScenarioCtx, ms: number, done: () => Promise<boolean>): Promise<number | null> {
   const t0 = Date.now();
   while (Date.now() - t0 < ms && !ctx.signal.aborted) {
     if (await done()) return (Date.now() - t0) / 1000;
@@ -77,10 +77,10 @@ async function until(ctx: ScenarioCtx, ms: number, done: () => Promise<boolean>)
 }
 
 /** Summon with an own tag (ctx.summon tags by kind, which two animals of a kind would share). */
-async function mob(ctx: ScenarioCtx, kind: string, tag: string, pos: Vec3, nbt = ""): Promise<void> {
+export async function mob(ctx: ScenarioCtx, kind: string, tag: string, pos: Vec3, nbt = ""): Promise<void> {
   await ctx.rcon(`summon ${kind} ${pos.x + 0.5} ${pos.y} ${pos.z + 0.5} {Tags:["eval_role","${tag}"],PersistenceRequired:1b${nbt}}`);
 }
-const near = async (ctx: ScenarioCtx, of: string, dx: number, dz: number): Promise<Vec3> => {
+export const near = async (ctx: ScenarioCtx, of: string, dx: number, dz: number): Promise<Vec3> => {
   const p = await ctx.position(of);
   const x = Math.floor(p.x) + dx;
   const z = Math.floor(p.z) + dz;
@@ -430,6 +430,7 @@ const iron: Scenario = {
 const noAnimals = async (ctx: ScenarioCtx): Promise<void> => {
   await naturalSpawns(ctx, false);
   await ctx.rcon("kill @e[type=!player,type=!item]");
+  await ctx.rcon("kill @e[type=item]"); // the meat they dropped would feed the bot
 };
 
 /** Drain the food bar to `want` or below. */
@@ -464,7 +465,7 @@ const foodHunt: Scenario = {
       ctx,
       [t !== null, t === null ? `never ate (food ${await ctx.foodLevel(ctx.bot)})` : `ate after ${t.toFixed(0)}s (food ${f0} -> ${await ctx.foodLevel(ctx.bot)})`],
       [(await isAlive(ctx, "bessie")) && (await isAlive(ctx, "calf")), "named cow and calf alive"],
-      [herd >= 2, `${herd}/5 of the herd left`],
+      [herd >= 2 && herd < 5, `${herd}/5 of the herd left`],
     );
   },
 };

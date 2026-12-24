@@ -8,6 +8,7 @@ export const HUNT_DROPS: Readonly<Record<string, readonly string[]>> = {
   leather: ["cow", "mooshroom"],
   porkchop: ["pig"],
   mutton: ["sheep"],
+  white_wool: ["sheep"], // most sheep; the step counts what lands in the bag, so another colour just doesn't count
   chicken: ["chicken"],
   feather: ["chicken"],
   rabbit: ["rabbit"],

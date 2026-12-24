@@ -8,10 +8,15 @@ import type { Goal } from "../planner/types.js";
 
 export type { P3 };
 
-export type RoleName = "survivalist";
-export const ROLE_NAMES: readonly RoleName[] = ["survivalist"];
+export type RoleName = "survivalist" | "farmer" | "miner";
+export const ROLE_NAMES: readonly RoleName[] = ["survivalist", "farmer", "miner"];
 
-export type ChoreKind = "guard" | "return" | "pickup" | "food" | "cook" | "gather" | "wander" | "sleep" | "inside" | "tidy";
+export type ChoreKind =
+  | "guard" | "return" | "pickup" | "food" | "cook" | "gather" | "wander" | "sleep" | "inside" | "tidy"
+  // roles tied to a place (v2/FARMER_MINER.md)
+  | "home" | "night" | "store" | "rest"
+  | "survey" | "plot" | "tend" | "house" | "furnish" | "forage" | "fence"
+  | "mine";
 
 /** One thing the role decided to do next. `key` names it for back-off bookkeeping (one failing chore must not block the others). */
 export interface Chore {
@@ -25,6 +30,10 @@ export interface Chore {
   at?: P3;
   /** tidy: what to throw out. */
   drops?: Array<{ item: string; count: number }>;
+  /** Back-off after a failure, when it isn't the usual one: first wait and longest wait, in ms. */
+  backoff?: readonly [baseMs: number, maxMs: number];
+  /** Not again for this long after it succeeded. */
+  restMs?: number;
 }
 
 /** A human the role can see right now. */
@@ -51,6 +60,8 @@ export interface RoleObs {
   foodHeld: number;
   /** Food lying on the ground close by (somebody may have tossed it over). */
   foodOnGround: P3 | null;
+  /** Seeds and the like lying close by (for the farmer). */
+  seedsOnGround?: P3 | null;
   /** Players in view who are in bed. */
   inBed: string[];
   /** At night, when the players are inside a building: whether the bot is in there with them. */

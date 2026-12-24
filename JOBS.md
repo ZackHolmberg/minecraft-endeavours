@@ -32,7 +32,7 @@ Haiku task ── achieve | build | followPlayer | surviveNight ──► JobRun
 
 **WorldView** (`planner/types.ts`, built by `jobs/world-view.ts`, ~0.7-1.4 s per build, at start and each re-plan): inventory incl. armor/offhand, `gameMode`, `nearbyBlocks` {type: {count, nearest}} (per-type `findBlocks` over logs/stone/ores/sand/gravel + blocks of a first-pass plan; radius 48, 96/160 when widened; logs carry the felling score, unfellable species +60), `stations` (<=32 blocks), `containers` (from `world.json`), `position`, `dimension`, `avoidBlocks`, optional `sightings` (unused).
 
-**Resolution order for `have(item, n)`, first viable source wins:** inventory -> known container (withdraw) -> craft (recurse on ingredients) -> smelt (recurse on input + fuel + furnace) -> gather (blocks whose drops yield it; recurse on the minimum tool) -> `unresolved`. Phase A picks a method per item node (cycle/depth guarded; recipe variants ranked owned > in view (recursive cost) > default species oak); phase B propagates demand consumers-first (sum of consumption, max of held tool/goal), then emits steps dependencies-first. Shared resources are counted once; crafts are `ceil` with leftovers tracked; tools/stations are acquired once; an owned higher-tier tool satisfies lower requirements.
+**Resolution order for `have(item, n)`, first viable source wins:** inventory -> known container (withdraw) -> craft (recurse on ingredients) -> smelt (recurse on input + fuel + furnace) -> gather (blocks whose drops yield it; recurse on the minimum tool) -> `unresolved`. Phase A picks a method per item node (cycle/depth guarded; recipe variants ranked owned > in view (recursive cost) > default species oak; an ingredient held in too small a number counts as what getting more of it costs); phase B propagates demand consumers-first (sum of consumption, max of held tool/goal), then emits steps dependencies-first. Shared resources are counted once; crafts are `ceil` with leftovers tracked; tools/stations are acquired once; an owned higher-tier tool satisfies lower requirements.
 
 **Behaviour rules worth knowing**
 - Tools: owned tool satisfies a block iff it is in that block's `harvestTools` (golden mines like wood; copper like stone). Otherwise acquire the cheapest of wooden -> stone -> iron -> diamond -> netherite (gold/copper only if already owned). `gather.tool` = minimum tool name.
@@ -192,6 +192,8 @@ A standing role (`setRole`, design and limits in [v2/SURVIVALIST.md](v2/SURVIVAL
 | `food` / `cook` | nothing to eat, or food <= 12 / 2+ raw meat held | hunt and cook (raw when food <= 8), then berries, then, once it has asked for food, apples from wild oak leaves |
 | `gather` | next rung: stone tools, iron tools, shield, iron armor, 64 cobblestone / 16 logs / 32 dirt | plan with `bounded`, inside `role/bounds.ts` (32-block leash, 16 around a base, off buildings, <= 10 deep, only exposed ore unless the group is underground); no chests, no foreign furnaces |
 | `wander` | otherwise | a natural spot 5-20 blocks from the group |
+
+The table is the survivalist's. The **farmer** and **miner** ([v2/FARMER_MINER.md](v2/FARMER_MINER.md)) bring their own chores through the same runner: `survey` `tend` `store` `house` `furnish` `fence` `forage` `night` `home`, and `mine` `home` `store` `night`. Their `gather` / `food` chores aren't leashed to players: 48 blocks around the bot, and they may walk to look for a source.
 
 ## Night job (`surviveNight({useBed?, shelter?})`)
 

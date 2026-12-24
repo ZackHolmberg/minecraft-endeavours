@@ -10,11 +10,14 @@
 import type { ChoreWork } from "../jobs/runner.js";
 import type { Job } from "../jobs/types.js";
 import type { TelemetryInput } from "../observability/telemetry.js";
-import { ChoreBook, FOOD_BACKOFF_MS, FOOD_WAIT_MS, GATHER_BACKOFF_MAX_MS, GATHER_BACKOFF_MS, ITEMS_KEY, nightChore, pickupChore, recovering, selectChore, type RoleView } from "./chores.js";
-import { GroupTracker, HARD_RADIUS, SOFT_RADIUS, leashDistance, type Anchor } from "./group.js";
-import { FOOD_ASK } from "./needs.js";
-import { surplus, updateGained } from "./tidy.js";
-import type { Chore, RoleName, RoleObs, SeenPlayer } from "./types.js";
+import { ChoreBook, FOOD_BACKOFF_MS, GATHER_BACKOFF_MAX_MS, GATHER_BACKOFF_MS, ITEMS_KEY, type RoleView } from "./chores.js";
+import { HARD_RADIUS, leashDistance } from "./group.js";
+import type { RoleNote, RolePolicy } from "./policy.js";
+import { SurvivalistPolicy } from "./survivalist/policy.js";
+import { updateGained } from "./tidy.js";
+import type { Chore, P3, RoleName, RoleObs, SeenPlayer } from "./types.js";
+
+export { HUNGRY_EVENT_GAP_MS, LOST_EVENT_AFTER_MS, LOST_EVENT_GAP_MS } from "./survivalist/policy.js";
 
 /** After "stop" the role does nothing on its own for this long (or until it is set again). */
 export const STOP_STAND_DOWN_MS = 10 * 60_000;
@@ -24,16 +27,11 @@ export const RESUME_GRACE_MS = 8_000;
 export const WANDER_REST_MS: readonly [number, number] = [20_000, 60_000];
 /** Breather between two item chores. */
 export const ITEMS_REST_MS: readonly [number, number] = [5_000, 25_000];
-/** The group must be out of view this long before the model hears about it, and at most once per {@link LOST_EVENT_GAP_MS}. */
-export const LOST_EVENT_AFTER_MS = 90_000;
-export const LOST_EVENT_GAP_MS = 10 * 60_000;
-/** Ask for food at most this often; food that lands near the bot in that time is taken as the answer. */
-export const HUNGRY_EVENT_GAP_MS = 10 * 60_000;
 
 const GUARD_REST_MS = 1_000;
 const SETTLED_REST_MS = 10_000;
-/** Chores that can wait until morning. */
-const ORDINARY: ReadonlySet<Chore["kind"]> = new Set(["wander", "gather", "food", "cook", "tidy"]);
+/** On its way somewhere safe: only what is right on top of the bot is worth stopping for. */
+const HEADING_BACK: ReadonlySet<Chore["kind"]> = new Set(["return", "home"]);
 export const JOIN_GRACE_MS = 8_000;
 /** How often to look around for something worth mentioning. */
 const NOTICE_EVERY_MS = 4_000;
@@ -74,6 +72,8 @@ export interface RoleDeps {
   record: (e: TelemetryInput) => void;
   load: () => RoleState | null;
   save: (s: RoleState) => void;
+  /** The roles besides the survivalist (they need a live bot). */
+  policies?: readonly RolePolicy[];
   now?: () => number;
   rand?: () => number;
 }
@@ -88,7 +88,7 @@ interface Active {
 
 export class RoleController {
   private state: RoleState;
-  private readonly group = new GroupTracker();
+  private readonly policies: ReadonlyMap<RoleName, RolePolicy>;
   private readonly book = new ChoreBook();
   private active: Active | null = null;
   private ticking = false;
@@ -99,10 +99,7 @@ export class RoleController {
   /** What the role's own chores brought in and is still in the bag. */
   private readonly gained: Record<string, number> = {};
   private standDownUntil = 0;
-  private lostEventAt = -Infinity;
-  private hungryEventAt = -Infinity;
   private statusText = "";
-  private anchor: Anchor = { kind: "none" };
   private readonly now: () => number;
   private readonly rand: () => number;
 
@@ -110,6 +107,7 @@ export class RoleController {
     this.now = deps.now ?? Date.now;
     this.rand = deps.rand ?? Math.random;
     this.state = deps.load() ?? { role: null, since: 0 };
+    this.policies = new Map([new SurvivalistPolicy(), ...(deps.policies ?? [])].map((p): [RoleName, RolePolicy] => [p.name, p]));
     if (this.state.role) console.log(`[${deps.username}] role: ${this.state.role} (resumed)`);
   }
 
@@ -117,22 +115,37 @@ export class RoleController {
     return this.state.role;
   }
 
+  private policy(): RolePolicy | null {
+    return (this.state.role && this.policies.get(this.state.role)) || null;
+  }
+
+  /** Where the role's farm or home is, in words; null when it has none. */
+  place(): string | null {
+    return this.policy()?.place?.() ?? null;
+  }
+
   /** What the role is doing right now, for the context block; null when no role is on. */
   status(): string | null {
     if (!this.state.role) return null;
-    return this.active ? this.active.chore.label : this.statusText || "idle near the group";
+    const doing = this.active ? this.active.chore.label : this.statusText || (this.state.role === "survivalist" ? "idle near the group" : "about to start");
+    const place = this.place();
+    return place ? `${doing} (${place})` : doing;
   }
 
-  async setRole(role: RoleName | null): Promise<void> {
+  /** `at`: the spot a player named for it (farm, home); only means something to the roles that are tied to one. */
+  async setRole(role: RoleName | null, at: P3 | null = null): Promise<void> {
+    const changed = role !== this.state.role;
     this.state = { role, since: this.now() };
     this.deps.save(this.state);
     this.standDownUntil = 0;
-    this.lostEventAt = -Infinity;
-    this.hungryEventAt = -Infinity;
     this.statusText = "";
     this.book.clear();
-    console.log(`[${this.deps.username}] role: ${role ?? "none"}`);
-    if (!role && this.active) await this.deps.runner.cancel("role switched off");
+    this.policy()?.start(at);
+    console.log(`[${this.deps.username}] role: ${role ?? "none"}${at ? ` at ${Math.round(at.x)}, ${Math.round(at.y)}, ${Math.round(at.z)}` : ""}`);
+    if (!this.active) return;
+    // a chore of the old role, or for the old spot, has no point any more (a fight is always finished)
+    if (!role) await this.deps.runner.cancel("role switched off");
+    else if ((changed || at) && this.active.chore.kind !== "guard" && this.deps.runner.isChoreRunning()) await this.deps.runner.cancel("new instructions for the role");
   }
 
   /** A player said stop: end the chore and stay put for a while. */
@@ -168,16 +181,17 @@ export class RoleController {
       this.firstSeenAt = now;
       this.busyUntil = now + JOIN_GRACE_MS;
     }
-    this.anchor = this.group.update(now, obs.visible, obs.online, obs.partner);
-    const sinceAsked = now - this.hungryEventAt;
-    const view: RoleView = { now, obs, anchor: this.anchor, lastTalkAt: this.deps.lastTalkAt(), askedForFood: sinceAsked < HUNGRY_EVENT_GAP_MS, awaitingFood: sinceAsked < FOOD_WAIT_MS, surplus: surplus(obs.inventory, this.gained, obs.freeSlots) };
-    this.maybeNotifyLost(now);
+    const policy = this.policy();
+    if (!policy) return;
+    const view = policy.view({ now, obs, lastTalkAt: this.deps.lastTalkAt(), gained: this.gained });
+    const { anchor } = view;
+    const members = anchor.kind === "group" && policy.guardsPlayers ? anchor.members : [];
+    this.send(policy.notes(view, this.deps.runner.hasRequestedJob() || now < this.standDownUntil));
 
     const hard = this.hardPause(obs, now);
     if (!hard && this.active?.chore.kind !== "guard") {
-      const threat = this.deps.threat(this.anchor.kind === "group" ? this.anchor.members : []);
-      // on the way back to the group only what is right on top of the bot is worth stopping for
-      if (threat && (threat.urgent || this.active?.chore.kind !== "return") && this.book.ready("guard", now)) {
+      const threat = this.deps.threat(members);
+      if (threat && (threat.urgent || !this.active || !HEADING_BACK.has(this.active.chore.kind)) && this.book.ready("guard", now)) {
         if (this.active) {
           const { over } = this.active;
           await this.deps.runner.cancel(threat.label);
@@ -187,16 +201,16 @@ export class RoleController {
       }
     }
 
-    if (!hard && this.active?.chore.kind !== "guard" && now >= this.noticeAt && now >= (this.firstSeenAt ?? 0) + JOIN_GRACE_MS && this.anchor.kind === "group" && !this.deps.agentBusy()) {
+    if (!hard && policy.notices && this.active?.chore.kind !== "guard" && now >= this.noticeAt && now >= (this.firstSeenAt ?? 0) + JOIN_GRACE_MS && anchor.kind === "group" && !this.deps.agentBusy()) {
       this.noticeAt = now + NOTICE_EVERY_MS;
-      const text = await this.deps.notice?.(this.anchor.members, now);
+      const text = await this.deps.notice?.(anchor.members, now);
       if (text) this.event("noticed", text);
     }
 
     if (this.active) {
       const c = this.active.chore;
-      const dist = leashDistance(obs.self, this.anchor);
-      const better = ORDINARY.has(c.kind) ? nightChore(view, this.book) ?? pickupChore(view, this.book) : null;
+      const dist = leashDistance(obs.self, anchor);
+      const better = c.kind === "guard" ? null : policy.preempt(view, this.book, c);
       if (better && this.deps.runner.isChoreRunning()) return void (await this.deps.runner.cancel(better.label));
       if (c.kind !== "return" && c.kind !== "guard" && dist > HARD_RADIUS && this.deps.runner.isChoreRunning()) {
         console.log(`[${this.deps.username}] role: dropping "${c.label}", the group is ${Number.isFinite(dist) ? `${Math.round(dist)} blocks away` : "out of view"}`);
@@ -210,9 +224,11 @@ export class RoleController {
       this.statusText = paused;
       return;
     }
-    if (this.maybeAskForFood(obs, now)) return; // and wait for an answer
-    this.statusText = this.anchor.kind === "none" ? "nobody around, waiting" : obs.shelter === "in" ? "inside with the group for the night" : recovering(obs) ? "badly hurt, resting near the group" : "idle near the group";
-    const chore = selectChore(view, this.book);
+    const asks = policy.idleNotes(view, this.book);
+    this.send(asks);
+    if (asks.some((n) => n.wait)) return; // for an answer
+    this.statusText = policy.idleText(view);
+    const chore = policy.select(view, this.book);
     if (chore) await this.begin(chore, view);
   }
 
@@ -242,7 +258,7 @@ export class RoleController {
   }
 
   private async begin(chore: Chore, view: RoleView): Promise<void> {
-    const started = await this.deps.runner.startChore(chore.label, this.deps.work(chore, view));
+    const started = await this.deps.runner.startChore(chore.label, this.policy()?.work?.(chore, view) ?? this.deps.work(chore, view));
     if (!started.ok) return; // a request got in first: the next tick sees it
     updateGained(this.gained, null, view.obs.inventory);
     const active: Active = { chore, startedAt: view.now, over: Promise.resolve(), had: view.obs.inventory };
@@ -262,8 +278,10 @@ export class RoleController {
       if (after) updateGained(this.gained, active.had, after);
     }
     if (job.status === "done" || job.status === "failed") {
-      if (gather) this.book.ended(chore.key, now, job.status === "done", chore.kind === "food" ? FOOD_BACKOFF_MS : GATHER_BACKOFF_MS, chore.kind === "food" ? undefined : GATHER_BACKOFF_MAX_MS);
+      if (chore.backoff) this.book.ended(chore.key, now, job.status === "done", ...chore.backoff);
+      else if (gather) this.book.ended(chore.key, now, job.status === "done", chore.kind === "food" ? FOOD_BACKOFF_MS : GATHER_BACKOFF_MS, chore.kind === "food" ? undefined : GATHER_BACKOFF_MAX_MS);
       else this.book.ended(chore.key, now, job.status === "done");
+      if (job.status === "done" && chore.restMs) this.book.rest(chore.key, now, chore.restMs);
       if (gather) this.book.rest(ITEMS_KEY, now, ITEMS_REST_MS[0] + this.rand() * (ITEMS_REST_MS[1] - ITEMS_REST_MS[0]));
     }
     if (gather && job.status === "done" && chore.goals?.[0]?.item === "iron_pickaxe") this.event("milestone", "[role] milestone: I just made myself an iron pickaxe");
@@ -273,6 +291,8 @@ export class RoleController {
       const [lo, hi] = WANDER_REST_MS;
       this.book.rest(chore.key, now, lo + this.rand() * (hi - lo));
     }
+    const note = this.policy()?.ended?.(chore, job, now);
+    if (note) this.send([note]);
     this.deps.record({
       kind: "role_chore",
       phase: "end",
@@ -283,20 +303,8 @@ export class RoleController {
     });
   }
 
-  private maybeNotifyLost(now: number): void {
-    const a = this.anchor;
-    if (a.kind !== "lost" || now - a.since < LOST_EVENT_AFTER_MS || now - this.lostEventAt < LOST_EVENT_GAP_MS) return;
-    if (this.deps.runner.hasRequestedJob() || now < this.standDownUntil) return; // away on an errand, or told to stay
-    this.lostEventAt = now;
-    this.event("lost", `[role] lost the group: ${a.name} went out of view ${Math.round((now - a.since) / 1000)}s ago near ${fmt(a.lastSeen)} and I looked there`);
-  }
-
-  /** Only once it has looked and found nothing (the food chore is backing off). */
-  private maybeAskForFood(obs: RoleObs, now: number): boolean {
-    if (obs.food > FOOD_ASK || obs.foodHeld > 0 || this.anchor.kind !== "group" || this.book.ready("food", now) || now - this.hungryEventAt < HUNGRY_EVENT_GAP_MS) return false;
-    this.hungryEventAt = now;
-    this.event("hungry", `[role] hungry: food ${Math.round(obs.food)}/20, nothing to eat on me and no animals I may hunt within ${SOFT_RADIUS} blocks. Only ask the players in chat; don't hunt or gather for this (I keep looking by myself, and I pick up food that is tossed to me)`);
-    return true;
+  private send(notes: readonly RoleNote[]): void {
+    for (const n of notes) this.event(n.event, n.text);
   }
 
   private event(what: string, text: string): void {
@@ -304,5 +312,3 @@ export class RoleController {
     this.deps.notify(text);
   }
 }
-
-const fmt = (p: { x: number; y: number; z: number }): string => `${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}`;

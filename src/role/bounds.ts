@@ -22,6 +22,8 @@ export interface BoundsInput {
   /** Current positions of the group, nearest first is not required. */
   members: () => readonly P3[];
   radius: number;
+  /** Distance kept from each member's feet (default {@link PLAYER_CLEARANCE}; 0 when the "member" is the bot itself). */
+  clearance?: number;
   /** Bases, beds, containers. */
   bases: readonly P3[];
   /** Building blocks found around the group (crafted blocks, not the bot's own stations). */
@@ -75,7 +77,7 @@ export function boundsExclude(b: BoundsInput): (x: number, y: number, z: number)
         nearY = m.y;
       }
     }
-    if (near > b.radius || near < PLAYER_CLEARANCE) return true;
+    if (near > b.radius || near < (b.clearance ?? PLAYER_CLEARANCE)) return true;
     if (b.bases.some((c) => Math.hypot(c.x - x, c.z - z) < BASE_CLEARANCE && Math.abs(c.y - y) < NO_DIG_DY)) return true;
     if (nearBuilt(x, y, z)) return true;
     if (b.underground()) return false;

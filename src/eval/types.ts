@@ -23,7 +23,8 @@ export interface Box {
 }
 
 export type Tier = 1 | 2 | 3 | 4;
-export type Suite = "core" | "stretch" | "role";
+export type Suite = "core" | "stretch" | "role" | "farmer" | "miner";
+export const SUITES: readonly Suite[] = ["core", "stretch", "role", "farmer", "miner"];
 
 export type Category =
   | "gather"
@@ -67,7 +68,7 @@ export interface Scenario {
   gameMode?: "survival" | "creative";
   /** Pillar-jumping is a violation unless the task needs it (default false). */
   pillarAllowed?: boolean;
-  /** "core" runs every slice (default); "stretch" is tier-4, run at milestones; "role" is the standing role (runner --suite). */
+  /** "core" runs every slice (default); "stretch" is tier-4, run at milestones; "role", "farmer" and "miner" are the standing roles (runner --suite). */
   suite?: Suite;
   /** Extra environment for this scenario's bot, e.g. to switch an optional behaviour on. */
   botEnv?: Record<string, string>;

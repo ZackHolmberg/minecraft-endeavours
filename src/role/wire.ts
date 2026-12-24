@@ -11,11 +11,14 @@ import type { BotState } from "../state/index.js";
 import { loadJson, memoryFileFor, saveJsonAtomic } from "../state/persist.js";
 import { RoleController, type RoleState } from "./controller.js";
 import { NightWatch, isAsleep } from "./bedtime.js";
+import { isSeed } from "./farmer/needs.js";
+import { FarmerPolicy } from "./farmer/policy.js";
 import { HARD_RADIUS, dist3 } from "./group.js";
 import { POINT_BLANK } from "./guard.js";
 import { Guard } from "./guard-fight.js";
 import { ItemWorker } from "./item-work.js";
 import { LookAround } from "./look-around.js";
+import { MinerPolicy } from "./miner/policy.js";
 import { registerRole, unregisterRole } from "./registry.js";
 import { ROLE_NAMES, type P3, type RoleObs, type SeenPlayer } from "./types.js";
 import { createChoreWork } from "./work.js";
@@ -25,13 +28,14 @@ const SPECTATOR = 3;
 
 const FOOD_PICKUP_RADIUS = 16;
 
-function foodNear(bot: Bot): P3 | null {
+/** The nearest dropped item of a kind. */
+function itemNear(bot: Bot, wanted: (name: string) => boolean): P3 | null {
   const me = bot.entity.position;
   let best: { pos: P3; dist: number } | null = null;
   for (const e of Object.values(bot.entities)) {
     if (e?.name !== "item") continue;
     const dist = e.position.distanceTo(me);
-    if (dist > (best?.dist ?? FOOD_PICKUP_RADIUS) || !isFood(e.getDroppedItem()?.name ?? "")) continue;
+    if (dist > (best?.dist ?? FOOD_PICKUP_RADIUS) || !wanted(e.getDroppedItem()?.name ?? "")) continue;
     best = { pos: { x: e.position.x, y: e.position.y, z: e.position.z }, dist };
   }
   return best?.pos ?? null;
@@ -58,7 +62,8 @@ export function observeRole(bot: Bot, bots: ReadonlySet<string>, night: NightWat
     inventory: inventoryTotals(bot.inventory.slots),
     freeSlots: bot.inventory.emptySlotCount(),
     foodHeld: bot.inventory.items().reduce((n, it) => n + (isFood(it.name) ? it.count : 0), 0),
-    foodOnGround: foodNear(bot),
+    foodOnGround: itemNear(bot, isFood),
+    seedsOnGround: itemNear(bot, isSeed),
     inBed: visible.filter((p) => { const e = bot.players[p.name]?.entity; return !!e && isAsleep(bot, e); }).map((p) => p.name),
     shelter: night.shelter(visible.filter((p) => dist3(p.pos, s) <= HARD_RADIUS)),
     sleeping: bot.isSleeping === true,
@@ -76,9 +81,11 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
     if (source && entity === bot.entity) guard.noteSelfHurt(source);
     if (source && entity?.type === "player" && entity !== bot.entity && entity.username && !bots.has(entity.username)) guard.noteHurt(entity.username, source);
   });
+  const items = new ItemWorker(bot, username);
   const ctl = new RoleController({
     username,
     runner,
+    policies: [new FarmerPolicy(bot, username, items), new MinerPolicy(bot, username, items)],
     observe: () => observeRole(bot, bots, night),
     // a tool running outside a job belongs to a Haiku task (a chore's own steps run inside one)
     agentBusy: () => getAgent(username)?.isBusy() === true,
@@ -91,7 +98,7 @@ export function attachRole(bot: Bot, username: string, allBots: readonly string[
     },
     lastTalkAt: () => lastExchangeAt(username),
     notice: (members, now) => look.look(members, now),
-    work: createChoreWork(bot, guard, new ItemWorker(bot, username)),
+    work: createChoreWork(bot, guard, items),
     notify: (text) => getAgent(username)?.pushRoleEvent(text),
     record: (e) => {
       recordEvent(username, e);

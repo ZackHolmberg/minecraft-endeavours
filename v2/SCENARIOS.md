@@ -89,6 +89,26 @@ All start with "come hang out with us and do your own thing". The bot carries st
 | role.chores | empty bag, forest: stone tools + 64 cobblestone within 15 min, never > 56 away, house and chest untouched | 5 min |
 | role.soak | the same for a full 15 min into the night with natural mobs: also no death, <= 4 model calls | 15 min |
 
+### Farmer and miner (`--suite farmer`, `--suite miner`, `scenarios/unleashed.ts`)
+
+One instruction, then the Tester stays put. The plains site is levelled to open grass first (72 x 72 for the farmer, 48 x 48 for the miner).
+
+| id | what must hold |
+|---|---|
+| farmer.plants | tools, all six seeds and a water bucket: >= 5 kinds planted and watered within 7 min |
+| farmer.named_spot | "farm right here": all crops within 14 blocks of the player, house 14 blocks away untouched |
+| farmer.bad_spot | bare stone at the named spot: says so within 90 s, no farmland anywhere else |
+| farmer.harvest | fast growth: harvest stored in its own chest, field replanted; a house with a bed is near, so no house is built; player's chest untouched |
+| farmer.house | no home within 35 blocks: house with door, chest, furnace and bed within 17 min |
+| farmer.forage | only wheat seeds: melon and pumpkin seeds from the wild, carrots and potatoes from a village and replanted there; a player's garden is left alone |
+| farmer.scratch | empty bag, 20 min: a hoe of its own and >= 20 crops standing; house and seed chest of the player untouched |
+| miner.no_home | asks for a home, makes a stone pickaxe, 0 mining trips |
+| miner.pickaxes | 25 blocks down, then its pickaxes vanish: home within 4 min, bag emptied into the chest; given new ones, back down the same mine |
+| miner.food | the same with no food left |
+| miner.danger | the same at health 9 with a zombie in the tunnel |
+| miner.house | home given by coordinates is a house: mines clear of it, uses the chest inside, breaks nothing |
+| miner.scratch | empty bag, 20 min, natural mobs: own tools, >= 25 blocks down, ore found, alive |
+
 ## Harness additions needed (additive to types.ts)
 - `placedBlocks(box)`: count of positions in box that changed air/replaceable → solid since setup ended (Tester `blockUpdate` tracking, like `protect`).
 - `foodLevel(player)`, `timeOfDay()` via RCON (`data get entity … foodLevel`, `time query daytime`).

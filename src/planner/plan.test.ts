@@ -610,3 +610,27 @@ describe("axe before big log gathers (efficiency D21 #7)", () => {
     expect(simulate(p, view)["iron_pickaxe"]).toBe(1);
   });
 });
+
+describe("which wood", () => {
+  it("one plank of a kind left over does not beat a bag full of other logs", () => {
+    const view = mkView({ inventory: { oak_planks: 1, birch_log: 8 }, near: { stone: 6 } });
+    const p = plan([g("crafting_table", 1)], view);
+    expect(find(p, "gather")).toHaveLength(0);
+    expect(simulate(p, view)["crafting_table"]).toBe(1);
+  });
+
+  const stove = { stations: { crafting_table: true, furnace: true } };
+  it("the same for fuel: burns the wood there is enough of", () => {
+    const view = mkView({ ...stove, inventory: { oak_planks: 1, birch_planks: 2, birch_log: 8, mutton: 4 }, near: { stone: 6 } });
+    const p = plan([g("cooked_mutton", 4)], view);
+    expect(find(p, "gather")).toHaveLength(0);
+    expect(find(p, "smelt")[0]!.fuel).toBe("birch_planks");
+    expect(simulate(p, view)["cooked_mutton"]).toBe(4);
+  });
+  it("scraps of a wood that isn't in view give way to the tree that is", () => {
+    const view = mkView({ ...stove, inventory: { oak_planks: 1, mutton: 4 }, near: { birch_log: 9 } });
+    const p = plan([g("cooked_mutton", 4)], view);
+    expect(find(p, "gather")[0]).toMatchObject({ item: "birch_log" });
+    expect(simulate(p, view)["cooked_mutton"]).toBe(4);
+  });
+});

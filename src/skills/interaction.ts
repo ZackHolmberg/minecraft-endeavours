@@ -23,6 +23,9 @@ export interface ActivateBlockParams {
   with?: string;
 }
 
+/** Blocks that react to the click themselves, so a bucket in hand isn't emptied over them. */
+const TAKES_CLICK = /(cauldron|chest|barrel|shulker_box|door|gate|button|lever|_table|furnace|smoker|anvil|_bed|hopper|dispenser|dropper|loom|stonecutter|grindstone|brewing_stand|beacon|sign|repeater|comparator|note_block|jukebox|cake)$/;
+
 /**
  * Right-click on a block at `position`. Wraps `bot.activateBlock`. When
  * `with` is provided, equips that item to hand first (mineflayer's
@@ -60,6 +63,12 @@ export async function activateBlock(
 
   try {
     await bot.activateBlock(block);
+    // a bucket isn't used "on" a block but along the line of sight: the game client sends this second click itself
+    if (/(^|_)bucket$/.test(bot.heldItem?.name ?? "") && !TAKES_CLICK.test(block.name)) {
+      await new Promise((r) => setTimeout(r, 50));
+      bot.activateItem();
+      bot.deactivateItem();
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return {

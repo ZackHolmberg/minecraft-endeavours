@@ -17,7 +17,7 @@ export const GOAL_TAGS: Readonly<Record<string, { members: readonly string[]; no
     note: "any overworld log (whichever tree is nearest)",
   },
   planks: { members: WOOD_FAMILIES.map((w) => w.planks), note: "planks of any wood" },
-  wool: { members: COLORS.map((c) => `${c}_wool`), note: "wool of any colour (needs sheep: not plannable yet unless held)" },
+  wool: { members: COLORS.map((c) => `${c}_wool`), note: "wool of any colour (only white_wool can be fetched, from sheep; other colours must be held)" },
   stone_tool_material: { members: ["cobblestone", "cobbled_deepslate", "blackstone"], note: "what stone tools are crafted from" },
   coal: { members: ["coal", "charcoal"], note: "coal or charcoal" },
   sand: { members: ["sand", "red_sand"], note: "sand or red sand" },

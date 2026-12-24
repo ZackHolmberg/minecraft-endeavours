@@ -6,11 +6,11 @@ Black-box benchmark for the Minecraft bot. It scores any bot checkout (frozen v1
 
 ```bash
 # test server must be up (worktree: ./scripts/start.sh; see v2/TEST_SERVER.md)
-npm run eval -- --bot-dir <checkout> --label <name> [--only "t1.*,t2.door_house"] [--repeat N] [--out dir] [--no-reset] [--timeout-scale 0.1] [--suite core|stretch|role|all] [--dry]
+npm run eval -- --bot-dir <checkout> --label <name> [--only "t1.*,t2.door_house"] [--repeat N] [--out dir] [--no-reset] [--timeout-scale 0.1] [--suite core|stretch|role|farmer|miner|all] [--dry]
 npm run eval:compare -- v2/runs/<A> v2/runs/<B>     # markdown deltas to stdout
 npm run typecheck
 ```
-- `--suite`: `core` (default: tiers 1-3 + conv/int/pl/cr, run every slice) | `stretch` (tier 4, milestones) | `role` (the survivalist role, `scenarios/role.ts`) | `all`. `--only` without `--suite` searches all suites. Catalogue spec: `v2/SCENARIOS.md`; code: `src/eval/scenarios/{tier1..4,groups}.ts`.
+- `--suite`: `core` (default: tiers 1-3 + conv/int/pl/cr, run every slice) | `stretch` (tier 4, milestones) | `role` (the survivalist role, `scenarios/role.ts`) | `farmer` / `miner` (`scenarios/unleashed.ts`) | `all`. `--only` without `--suite` searches all suites. Catalogue spec: `v2/SCENARIOS.md`; code: `src/eval/scenarios/{tier1..4,groups}.ts`.
 - `--dry`: reset -> setup -> check only, no bot process, no say(), no Haiku. A stand-in client named like the bot lets RCON gives/tps work. For each scenario it prints whether the check fails on the untouched setup and passes after `Scenario.dryWin()` (RCON-simulated success). Run `npm run eval -- --bot-dir <any> --label dry --dry --suite all --no-reset` after adding/changing scenarios; look for `BROKEN`/`SUSPECT`/`ERROR` lines.
 - `--bot-dir`: checkout with `src/index.ts`, `config/bots.yml` (bot username = first entry), `.env` (MC_HOST/MC_PORT/MC_VERSION; must point at the test port). The live checkout is refused.
 - Frozen v1: `/Users/zackholmberg/dev/minecraft-endeavours-v1base` (its `node_modules` is a **symlink** to the v2 worktree's; run `npm install` only in the v2 worktree).

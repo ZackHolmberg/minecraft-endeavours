@@ -11,7 +11,8 @@ const KEEP: Readonly<Record<string, number>> = {
 };
 const TIERS = ["wooden", "stone", "iron", "diamond", "netherite"];
 
-function keepOf(item: string, inv: Readonly<Record<string, number>>): number | null {
+function keepOf(item: string, inv: Readonly<Record<string, number>>, own: Readonly<Record<string, number>>): number | null {
+  if (item in own) return own[item]!;
   if (item in KEEP) return KEEP[item]!;
   if (item.endsWith("_sapling")) return 0;
   const m = /^(wooden|stone)_(pickaxe|axe|sword|shovel|hoe)$/.exec(item);
@@ -24,11 +25,12 @@ export interface Drop {
   count: number;
 }
 
-export function surplus(inv: Readonly<Record<string, number>>, gained: Readonly<Record<string, number>>, freeSlots: number): Drop[] {
+/** `own`: what this role keeps more (or less) of than the others. */
+export function surplus(inv: Readonly<Record<string, number>>, gained: Readonly<Record<string, number>>, freeSlots: number, own: Readonly<Record<string, number>> = {}): Drop[] {
   if (freeSlots >= TIDY_BELOW_FREE) return [];
   const out: Drop[] = [];
   for (const [item, held] of Object.entries(inv)) {
-    const keep = keepOf(item, inv);
+    const keep = keepOf(item, inv, own);
     if (keep === null) continue;
     const count = Math.min(held - keep, gained[item] ?? 0);
     if (count > 0) out.push({ item, count });

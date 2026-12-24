@@ -47,6 +47,8 @@ export async function pickApples(bot: Bot, exclude: ExcludeFn, stopped: () => bo
       for (const p of wildLeaves(bot, exclude, next, 4)) tried.add(`${p}`);
       continue;
     }
+    // a sword or an axe in hand would only wear out
+    if (/_(sword|axe|pickaxe)$/.test(bot.heldItem?.name ?? "")) await bot.unequip("hand").catch(() => {});
     const eye = bot.entity.position.offset(0, EYE, 0);
     for (const p of wildLeaves(bot, exclude, eye, REACH, 64)) {
       if (over() || count() > before) break;

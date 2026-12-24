@@ -733,9 +733,10 @@ export const SKILL_SPECS: SkillSpec[] = [
   {
     name: "setRole",
     description:
-      "Switch your standing role. 'survivalist' = play alongside the players on your own initiative: stay near the group, fight off mobs that threaten them, make your own tools, find food, gather some basics and wander while nobody needs you. Use it when a player wants company or a helper with no specific task ('play with us', 'tag along', 'hang out', 'do your own thing', 'be useful'). It runs by itself in the background, pauses for anything a player asks and carries on afterwards. 'none' = back to only doing what you're asked ('stop wandering', 'just stand by'). Survival only. Not for 'follow me' (followPlayer).",
+      "Switch your standing role. 'survivalist' = play alongside the players on your own initiative: stay near the group, fight off mobs that threaten them, make your own tools, find food, gather some basics and wander while nobody needs you. Use it when a player wants company or a helper with no specific task ('play with us', 'tag along', 'hang out', 'do your own thing', 'be useful'). 'farmer' = run a farm on your own, away from the players: picks good land (or `at`), plants different crops in rows, harvests, replants, builds a small house if none is near ('be our farmer', 'start a farm and look after it'). 'miner' = mine underground on your own and bring the ores to your home, which a player picks (`at`; 'be a miner', 'this is your home'). Call it again with `at` to move the farm or the home. Every role makes its own tools, runs by itself in the background, pauses for anything a player asks and carries on afterwards. 'none' = back to only doing what you're asked ('stop wandering', 'just stand by'). Survival only. Not for 'follow me' (followPlayer), one wheat farm to order (build) or a few ores (achieve).",
     schema: {
-      role: z.enum(["survivalist", "none"]).describe("survivalist = on; none = off"),
+      role: z.enum(["survivalist", "farmer", "miner", "none"]).describe("the role to take on; none = off"),
+      at: z.union([z.literal("here"), posSchema]).optional().describe("farmer: where to farm; miner: its home. Only when a player named a spot; 'here' = where that player stands"),
     },
     run: withParams("setRole", setRole, READ_ONLY),
     surfaces: CLAUDE_ONLY,

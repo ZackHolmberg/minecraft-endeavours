@@ -476,7 +476,7 @@ Bed resolution: caller-supplied → nearest `*_bed` within 32 blocks → nearest
 craft(bot, { item: string, count?: number, tablePos?: Coords }): Promise<SkillResult>
 ```
 
-Resolves a recipe via `bot.recipesFor` and crafts. Inventory-only recipes (2×2) skip any walking. 3×3 recipes need a crafting table; resolution order:
+Resolves a recipe via `bot.recipesFor` and crafts. Inventory-only recipes (2×2) skip any walking. 3×3 recipes need a crafting table (also when the item has a 2×2 recipe that can't be made: a bed can be dyed by hand, but is made at a table); resolution order:
 
 1. caller-supplied `tablePos`,
 2. nearest `crafting_table` within 32 blocks (live `findBlock` search),
@@ -734,18 +734,20 @@ cancelJob(bot): Promise<SkillResult>
 | Success | `cancelled the job (<goals or label>)` · `no job is running` (ok:true) |
 | Failures | None. No `[job …]` event follows a cancel. |
 
-### `setRole` — play alongside the players
+### `setRole` — a standing role: survivalist, farmer or miner
 
 ```ts
-setRole(bot, { role: "survivalist" | "none" }): Promise<SkillResult>
+setRole(bot, { role: "survivalist" | "farmer" | "miner" | "none", at?: "here" | { x, y, z } }): Promise<SkillResult>
 ```
 
 `survivalist` keeps the bot near the group and busy on its own: it guards the players, makes its tools, hunts and cooks, keeps a small stock of blocks, wanders, sleeps when they sleep and mentions a rare find. It pauses for every request and carries on afterwards; "stop" stands it down for 10 minutes; it survives a restart (`role.json`). No model calls while it runs, apart from a few events: `[role] hungry`, `lost the group`, `milestone`, and `[noticed]` (at most one per 5 min, each find once). Chores: JOBS.md *Role chores*.
 
+`farmer` and `miner` aren't tied to the players: the farmer picks land, plants and tends mixed crops and builds a small house if there is no home near; the miner digs its own mine and brings the ores to its home. `at` is the farm spot or the miner's home (`"here"` = where the player who asked stands); the same call again moves it. Events: `short of seeds`, `can't farm there`, `need a home`, `can't get home`, `storage full`, `hungry`, `milestone`. Design and limits: [v2/FARMER_MINER.md](v2/FARMER_MINER.md).
+
 | | |
 |---|---|
-| Success | `you're now a survivalist: …` · `stopped being a survivalist; you now only do what players ask` · `no role was on` |
-| Failures | `you're in creative mode: there is nothing to survive. This role only works in survival.` · `roles aren't available right now` |
+| Success | `you're now a survivalist: …` · `you're now a farmer: …` · `you're now a miner …` (without a home: tells the model to ask for one) · `stopped being a <role>; you now only do what players ask` · `no role was on` |
+| Failures | `you're in creative mode: there is nothing to survive. This role only works in survival.` · `roles aren't available right now` · `you can't see the player, so you don't know where 'here' is: …` |
 
 ## Batch variants
 

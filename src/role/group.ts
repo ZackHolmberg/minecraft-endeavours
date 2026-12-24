@@ -45,7 +45,9 @@ export type Anchor =
   /** Nobody in view, but someone who is still online was here recently. */
   | { kind: "lost"; name: string; lastSeen: P3; since: number }
   /** Nobody to be with. */
-  | { kind: "none" };
+  | { kind: "none" }
+  /** A role that is tied to a place instead of to people (its farm, its home). It keeps its own distance. */
+  | { kind: "site"; at: P3 };
 
 /**
  * Picks the anchor each tick. The biggest cluster wins; a tie goes to the conversation partner's cluster, then to the one
@@ -101,7 +103,7 @@ export function nearestMember(self: P3, members: readonly SeenPlayer[]): { playe
  * Infinity when the group is out of view, 0 when there is no group to leave.
  */
 export function leashDistance(self: P3, anchor: Anchor): number {
-  if (anchor.kind === "none") return 0;
+  if (anchor.kind === "none" || anchor.kind === "site") return 0;
   if (anchor.kind === "lost") return Infinity;
   return nearestMember(self, anchor.members)?.dist ?? 0;
 }

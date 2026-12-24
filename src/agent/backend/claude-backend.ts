@@ -55,9 +55,12 @@
 import { coalesceMessages, expectsReply, isDirectAddress, isStatusQuestion, isSyntheticMessage, silentNudgeText } from "../coalesce.js";
 import {
   query,
+  startup,
+  type Options,
   type Query,
   type SDKMessage,
   type SDKUserMessage,
+  type WarmQuery,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Bot } from "mineflayer";
 import { recordConversation } from "../../memory/conversation-log.js";
@@ -91,8 +94,10 @@ import { getJobRunner } from "../../jobs/registry.js";
 import { buildSystemPrompt } from "../system-prompt.js";
 import { EarlyEndTracker } from "./early-end.js";
 import { sdkIsolation } from "./sdk-isolation.js";
+import { WarmSlot } from "./warm-slot.js";
 import { summarizeInit, type InitLike } from "./init-summary.js";
 import { MAX_TURNS_PER_EVENT } from "../limits.js";
+import { beginQuickAckTask, endQuickAckTask } from "../quick-ack.js";
 import type {
   AgentBackend,
   LastTurnError,
@@ -121,6 +126,9 @@ const CONTEXT_TIMEOUT_MS = 2_000;
 const TOOL_IDLE_WAIT_MS = 35_000;
 const TOOL_IDLE_POLL_MS = 200;
 const MAX_LABEL_CHARS = 120;
+// per_task: pause after a task (or connecting) before warming the next session, so the spawn doesn't land on top of it.
+const WARM_DELAY_MS = 250;
+const WARM_INIT_TIMEOUT_MS = 15_000;
 // Mid-task side reply (see runSideReply): hard cap before falling back to the normal queue.
 const SIDE_REPLY_TIMEOUT_MS = 15_000;
 const SIDE_REPLY_NOTE =
@@ -286,6 +294,12 @@ interface ActiveSession {
   early?: EarlyEndTracker;
   /** We interrupted the query because its last turn was a terminal say (the `result` that follows is a normal finish). */
   earlyEnd?: boolean;
+  /** per_task: started from the pre-warmed process (see warm-slot.ts). */
+  warm?: boolean;
+  /** The model has started answering, so the message can't be safely replayed. */
+  responded?: boolean;
+  /** The message this session was given, to replay if a warm process turns out to be dead. */
+  message?: SDKUserMessage;
 }
 
 export class ClaudeBackend implements AgentBackend {
@@ -313,6 +327,9 @@ export class ClaudeBackend implements AgentBackend {
   /** Labels of in-flight events, FIFO, for outcome lines in the conversation log. */
   private eventLabels: string[] = [];
   private stopped = false;
+  /** per_task standalone bot: the pre-warmed session for the next task. Disable with BOT_NO_WARM=1. */
+  private readonly warm: WarmSlot<WarmQuery> | null;
+  private warmTimer: NodeJS.Timeout | undefined;
   /** A mid-task side reply is running (at most one). */
   private sideReplyBusy = false;
 
@@ -351,48 +368,80 @@ export class ClaudeBackend implements AgentBackend {
       opts.sessionMode ??
       (opts.systemPrompt !== undefined ? "persistent" : opts.botConfig.session_mode);
     console.log(`[${opts.bot.username}] claude backend session mode: ${this.mode}`);
+    this.warm =
+      this.mode === "per_task" && opts.systemPrompt === undefined && process.env.BOT_NO_WARM !== "1"
+        ? new WarmSlot(() => startup({ options: this.sessionOptions(), initializeTimeoutMs: WARM_INIT_TIMEOUT_MS }), {
+            onError: (err) =>
+              console.warn(`[${opts.bot.username}] session warm-up failed (next task starts cold):`, err instanceof Error ? err.message : err),
+          })
+        : null;
     if (this.mode === "persistent") this.persistent = this.openSession();
+    else this.warmSoon();
+  }
+
+  /** Warm the next session once the bot is idle. */
+  private warmSoon(): void {
+    if (!this.warm || this.stopped) return;
+    clearTimeout(this.warmTimer);
+    this.warmTimer = setTimeout(() => {
+      // Busy again: onSessionEnded calls back here when that task is over.
+      if (!this.stopped && !this.isBusy()) this.warm?.prepare();
+    }, WARM_DELAY_MS);
+    this.warmTimer.unref?.();
+  }
+
+  /** Standalone per-task bot only (the hybrid planner overrides the system prompt and runs persistent). */
+  private earlyEndEnabled(): boolean {
+    return this.mode === "per_task" && this.opts.systemPrompt === undefined && process.env.BOT_NO_EARLY_END !== "1";
   }
 
   /**
-   * Start one SDK session. The MCP server is rebuilt per session — an MCP
+   * Options for one SDK session, cold or pre-warmed. The MCP server is rebuilt per session — an MCP
    * server instance binds to one transport, and it's cheap (in-process).
    */
-  private openSession(): ActiveSession {
+  private sessionOptions(): Options {
     const { bot, botConfig, systemPrompt, specs, modelHint } = this.opts;
     const skillsServer = specs ? buildSkillsServerFor(bot, specs) : buildSkillsServer(bot);
     const allowedTools = specs ? allowedToolNamesFor(specs) : [...ALLOWED_TOOL_NAMES];
-    const input = new UserMessageQueue();
-    // Standalone per-task bot only (the hybrid planner overrides the system prompt and runs persistent).
-    const earlyEnd = this.mode === "per_task" && systemPrompt === undefined && process.env.BOT_NO_EARLY_END !== "1";
-
     const hint = modelHint ?? botConfig.model_hint;
-    const q = query({
-      prompt: input,
-      options: {
-        model: modelIdFor(hint),
-        // Haiku 5.5: adaptive thinking steered by effort. No fallbackModel on
-        // purpose — the bot runs on Haiku only, so a safety refusal is reported
-        // to the player (see the "assistant" case) rather than retried elsewhere.
-        ...(hint === "haiku" ? { thinking: { type: "adaptive" as const }, effort: HAIKU_EFFORT } : {}),
-        systemPrompt: systemPrompt ?? buildSystemPrompt(bot.username),
-        mcpServers: { [MCP_SERVER_NAME]: skillsServer },
-        // Only OUR skill server: without this the session also loads the account's claude.ai connectors
-        // (seen: Haiku calling a Docs `batch` tool, and ~5k extra cached tokens of foreign tool definitions).
-        strictMcpConfig: true,
-        // SDK isolation (see sdk-isolation.ts): no operator settings / plugins / skills / CLAUDE.md / auto-memory.
-        ...sdkIsolation(),
-        // Disable Claude Code's built-in tools — the NPC's surface is the skill layer only.
-        tools: [],
-        allowedTools,
-        permissionMode: "bypassPermissions",
-        allowDangerouslySkipPermissions: true,
-        persistSession: false,
-        maxTurns: MAX_TURNS_PER_EVENT,
-        // Raw stream events give the exact end of each API turn, which the early-end tracker needs.
-        ...(earlyEnd ? { includePartialMessages: true } : {}),
-      },
-    });
+    return {
+      model: modelIdFor(hint),
+      // Haiku 5.5: adaptive thinking steered by effort. No fallbackModel on
+      // purpose — the bot runs on Haiku only, so a safety refusal is reported
+      // to the player (see the "assistant" case) rather than retried elsewhere.
+      ...(hint === "haiku" ? { thinking: { type: "adaptive" as const }, effort: HAIKU_EFFORT } : {}),
+      systemPrompt: systemPrompt ?? buildSystemPrompt(bot.username),
+      mcpServers: { [MCP_SERVER_NAME]: skillsServer },
+      // Only OUR skill server: without this the session also loads the account's claude.ai connectors
+      // (seen: Haiku calling a Docs `batch` tool, and ~5k extra cached tokens of foreign tool definitions).
+      strictMcpConfig: true,
+      // SDK isolation (see sdk-isolation.ts): no operator settings / plugins / skills / CLAUDE.md / auto-memory.
+      ...sdkIsolation(),
+      // Disable Claude Code's built-in tools — the NPC's surface is the skill layer only.
+      tools: [],
+      allowedTools,
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+      persistSession: false,
+      maxTurns: MAX_TURNS_PER_EVENT,
+      // Raw stream events give the exact end of each API turn, which the early-end tracker needs.
+      ...(this.earlyEndEnabled() ? { includePartialMessages: true } : {}),
+    };
+  }
+
+  /** Start one SDK session, on the pre-warmed process when there is one. */
+  private openSession(warm: WarmQuery | null = null): ActiveSession {
+    const input = new UserMessageQueue();
+    let q: Query | null = null;
+    if (warm) {
+      try {
+        q = warm.query(input);
+      } catch (err) {
+        console.warn(`[${this.opts.bot.username}] warm session unusable, starting cold:`, err instanceof Error ? err.message : err);
+      }
+    }
+    const isWarm = q !== null;
+    q ??= query({ prompt: input, options: this.sessionOptions() });
 
     const active: ActiveSession = {
       query: q,
@@ -400,7 +449,8 @@ export class ClaudeBackend implements AgentBackend {
       resulted: false,
       closedByUs: false,
       interrupted: false,
-      ...(earlyEnd ? { early: new EarlyEndTracker() } : {}),
+      ...(isWarm ? { warm: true } : {}),
+      ...(this.earlyEndEnabled() ? { early: new EarlyEndTracker() } : {}),
     };
     void this.runSession(active);
     return active;
@@ -437,6 +487,21 @@ export class ClaudeBackend implements AgentBackend {
       return;
     }
     if (this.task !== active) return;
+    if (active.warm && !active.responded && !active.resulted && !active.closedByUs && !this.stopped && active.message) {
+      // The idle process died before the model saw the message: nothing has run yet, so replay it on a cold session.
+      console.warn(`[${this.opts.bot.username}] warm session ended before answering; retrying on a fresh one`);
+      try {
+        const retry = this.openSession();
+        retry.direct = active.direct;
+        retry.batch = active.batch;
+        retry.message = active.message;
+        this.task = retry;
+        retry.input.push(active.message);
+        return;
+      } catch (err) {
+        console.error(`[${this.opts.bot.username}] retry failed:`, err);
+      }
+    }
     this.task = null;
     if (!active.resulted && !this.stopped && active.earlyEnd && !active.interrupted) {
       // Early end whose `result` never arrived (the interrupt fell back to close): still a normal finish.
@@ -458,6 +523,7 @@ export class ClaudeBackend implements AgentBackend {
       });
     }
     void this.maybeStartTask();
+    if (!this.isBusy()) this.warmSoon();
   }
 
   /** Per-event bookkeeping shared by every way an event can end. */
@@ -471,6 +537,7 @@ export class ClaudeBackend implements AgentBackend {
       status = "declined by the model's safety check";
     }
     this.endTelemetryTask(turns, end);
+    endQuickAckTask(this.opts.bot.username);
     resetFailureGuard(this.opts.bot.username);
     const label = this.eventLabels.shift();
     if (label) {
@@ -496,6 +563,7 @@ export class ClaudeBackend implements AgentBackend {
     const { bot } = this.opts;
     const tag = `[${bot.username}]`;
 
+    if (msg.type === "stream_event" || msg.type === "assistant") active.responded = true;
     if (active.early && !active.earlyEnd && active.early.feed(msg)) this.endAfterSay(active);
 
     switch (msg.type) {
@@ -989,6 +1057,7 @@ export class ClaudeBackend implements AgentBackend {
     this.taskStarting = true;
     this.startAborted = false;
     let aborted = false;
+    let warm: WarmQuery | null = null;
     try {
       await this.waitForToolIdle();
       const batch = this.pending.splice(0);
@@ -997,6 +1066,7 @@ export class ClaudeBackend implements AgentBackend {
       const injected = this.injectsContext();
       const context = injected ? await this.worldContext() : null;
       const ctxMs = context !== null ? Date.now() - ctxStart : null;
+      warm = (await this.warm?.take()) ?? null;
       if (this.stopped) return;
       if (this.startAborted) {
         console.log(
@@ -1012,9 +1082,11 @@ export class ClaudeBackend implements AgentBackend {
         return;
       }
       const body = coalesceMessages(batch);
-      const active = this.openSession();
+      const active = this.openSession(warm);
+      warm = null; // the session owns it now
       this.eventLabels.push(labelFor(batch));
       this.queueTelemetryTask(batch, metas, ctxMs, context, injected);
+      beginQuickAckTask(this.opts.bot.username, [...metas].reverse().find((m) => m.chat !== null)?.chat ?? null);
       const partner = getCurrentConversationPartner(this.opts.bot.username);
       active.direct =
         batch.some(isDirectAddress) || metas.some((m) => expectsReply(m.chat?.route, m.chat?.player, partner));
@@ -1025,12 +1097,14 @@ export class ClaudeBackend implements AgentBackend {
         batch.every((m) => m.startsWith("[orchestrator note")) ? "nudge" : batch.every((m) => m.startsWith("[orchestrator note") || isSyntheticMessage(m)) ? "report" : "off",
       );
       this.task = active;
-      active.input.push(userMessage(context ? `${context}\n\n${body}` : body));
+      active.message = userMessage(context ? `${context}\n\n${body}` : body);
+      active.input.push(active.message);
     } catch (err) {
       // Called fire-and-forget; a throw here (e.g. query() failing to spawn)
       // would otherwise be an unhandled rejection and kill the orchestrator.
       console.error(`[${this.opts.bot.username}] failed to start task:`, err);
     } finally {
+      warm?.close(); // taken but not used (stop / shutdown while starting)
       this.taskStarting = false;
       this.startAborted = false;
       // (inside finally: the abort path leaves the try via `return`)
@@ -1153,6 +1227,7 @@ export class ClaudeBackend implements AgentBackend {
         turns: end.numTurns ?? fallbackTurns,
         durationMs: Date.now() - t.startedAt,
         firstReplyMs: counters?.firstReplyMs ?? null,
+        ...(counters?.quickAck ? { quickAck: true } : {}),
         toolCalls: counters?.toolCalls ?? 0,
         toolFailures: counters?.toolFailures ?? 0,
         inputTokens: u?.input_tokens ?? 0,
@@ -1245,6 +1320,8 @@ export class ClaudeBackend implements AgentBackend {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    clearTimeout(this.warmTimer);
+    this.warm?.close();
     // In-flight events won't reach finishEvent once stopped; close their telemetry.
     while (this.telemetryTasks.length > 0) {
       this.endTelemetryTask(this.turnsThisEvent, {

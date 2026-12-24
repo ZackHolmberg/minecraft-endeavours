@@ -15,6 +15,8 @@ const MAX_PLANS = 4;
 const STALL_MS = 45_000;
 /** Don't start another step with less time than this left. */
 const MIN_STEP_MS = 5_000;
+const MAX_EXPLORES = 2;
+const MIN_EXPLORE_MS = 60_000;
 
 export interface ItemChoreDeps {
   buildView: (goals: Goal[], exclude: ExcludeFn) => Promise<WorldView>;
@@ -25,6 +27,8 @@ export interface ItemChoreDeps {
   /** Extra say on a plan, e.g. "that furnace is somebody's". Returns the objection. */
   veto?: (plan: Plan) => string | null;
   onStep?: (step: Step, ok: boolean) => void;
+  /** Go and look for a source that isn't in view (roles that aren't tied to a group). True: something turned up, plan again. */
+  explore?: (step: Extract<Step, { op: "gather" }>, ctx: StepRunContext) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -36,6 +40,7 @@ export async function runItemChore(deps: ItemChoreDeps, goals: Goal[], exclude: 
   const bad = new Set<string>();
   const skip: ExcludeFn = (x, y, z) => bad.has(`${x},${y},${z}`) || exclude(x, y, z);
   let last: StepResult | null = null;
+  let explored = 0;
   for (let round = 0; round < MAX_PLANS; round++) {
     const view = await deps.buildView(goals, skip);
     if (ctx.signal.aborted) return failed("cancelled", "stopped");
@@ -45,7 +50,15 @@ export async function runItemChore(deps: ItemChoreDeps, goals: Goal[], exclude: 
     if (missing) return failed("no_source", `${missing.item}: ${missing.reason}`);
     if (plan.steps.length === 0) return { ok: true, detail: "done" };
     const hidden = plan.steps.find((s) => s.op === "gather" && s.searchHint);
-    if (hidden) return failed("no_source", `no ${stepOutputItem(hidden)} in reach of the group`, hidden);
+    if (hidden) {
+      const item = stepOutputItem(hidden);
+      if (deps.explore && hidden.op === "gather" && explored++ < MAX_EXPLORES && ctx.deadline - now() > MIN_EXPLORE_MS) {
+        ctx.progress(`looking for ${item}`);
+        if (await deps.explore(hidden, { signal: ctx.signal, radius, baseline: deps.countItem(item), jobId: ctx.jobId, exclude: skip })) continue;
+        if (ctx.signal.aborted) return failed("cancelled", "stopped", hidden);
+      }
+      return failed("no_source", `no ${item} in reach${deps.explore ? "" : " of the group"}`, hidden);
+    }
     const objection = deps.veto?.(plan);
     if (objection) return failed("station_unavailable", objection);
 

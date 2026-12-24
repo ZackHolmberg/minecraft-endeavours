@@ -15,7 +15,7 @@ import { loadSites } from "./scout.js";
 import { collectMetrics, readEvents, taskState } from "./telemetry.js";
 import { Tester } from "./tester.js";
 import { hasPristine, restorePristine } from "./world.js";
-import type { CheckResult, Scenario, ScenarioResult, Suite, Vec3 } from "./types.js";
+import { SUITES, type CheckResult, type Scenario, type ScenarioResult, type Suite, type Vec3 } from "./types.js";
 
 const POLL_MS = 5000;
 const INFLIGHT_WAIT_MS = 60_000;
@@ -51,8 +51,8 @@ function parseArgs(argv: string[]): Args {
     else if (f === "--no-reset") a.noReset = true;
     else if (f === "--suite") {
       const v2 = v();
-      if (v2 !== "core" && v2 !== "stretch" && v2 !== "role" && v2 !== "all") throw new Error("--suite core|stretch|role|all");
-      a.suite = v2;
+      if (v2 !== "all" && !SUITES.some((s) => s === v2)) throw new Error(`--suite ${SUITES.join("|")}|all`);
+      a.suite = v2 as Args["suite"];
       a.suiteExplicit = true;
     } else if (f === "--dry") a.dry = true;
     else if (f === "--wait-limit") a.waitLimit = true;

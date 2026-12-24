@@ -706,6 +706,16 @@ export class Explorer {
     return { ok: true, detail: `tunnelled to within ${within} blocks`, advanced, badStart: false };
   }
 
+  /** One tunnel step for a planned mine (`down`: a stair step). `turn`: may go another way when straight on isn't safe. */
+  step(dir: { dx: number; dz: number }, down: boolean, turn = true): Promise<{ ok: true; dir: { dx: number; dz: number } } | { ok: false; reason: string }> {
+    return this.advance(dir, down, turn);
+  }
+
+  /** Dig a single cell under the same safety rules (natural, no liquid beside it, nobody's building). */
+  async dig(pos: Vec3): Promise<boolean> {
+    return (await this.digCell(pos)) === "ok";
+  }
+
   private initialDirection(): { dx: number; dz: number } {
     const yaw = this.bot.entity.yaw;
     // mineflayer yaw 0 = -z (north); east = -pi/2
@@ -718,11 +728,12 @@ export class Explorer {
   private async advance(
     preferred: { dx: number; dz: number },
     down: boolean,
+    turn = true,
   ): Promise<{ ok: true; dir: { dx: number; dz: number } } | { ok: false; reason: string }> {
     if (this.fromOrigin() > MAX_FROM_START) return { ok: false, reason: `${MAX_FROM_START} blocks from the start` };
     const feet = this.bot.entity.position.floored();
     let firstReason = "";
-    for (const d of directionOrder(preferred)) {
+    for (const d of turn ? directionOrder(preferred) : [preferred]) {
       const plan = stepIsSafe(this.nameAt, this.airLike, feet.x, feet.y, feet.z, d.dx, d.dz, down);
       if (!plan.ok) {
         firstReason ||= plan.reason;

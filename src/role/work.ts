@@ -16,6 +16,7 @@ import type { ItemWorker } from "./item-work.js";
 import type { Chore, P3, SeenPlayer } from "./types.js";
 import { fail, ok, sleepAbortable } from "./result.js";
 import { isDarkHours } from "../skills/auto-behaviors.js";
+import { stoppedFn, walkLegs } from "./site/travel.js";
 import { pickWanderSpot } from "./wander.js";
 
 const { goals } = pathfinderPkg;
@@ -28,12 +29,6 @@ const RETURN_MAX_MS = 3 * 60_000;
 const SEARCH_MAX_MS = 9 * 60_000;
 /** Closer than this to where they were last seen, the usual search takes over. */
 const SEARCH_NEAR = 32;
-const HOP = 40;
-const HOP_MS = 25_000;
-/** Legs in a row that got nowhere before giving up. */
-const MAX_BAD_HOPS = 4;
-/** Turns tried after a leg that failed, in radians. */
-const DETOURS = [0, 0.8, -0.8, 1.5];
 const WANDER_MAX_MS = 60_000;
 const GUARD_MAX_MS = 60_000;
 const GATHER_MAX_MS = 5 * 60_000;
@@ -43,33 +38,17 @@ const SLEEP_MAX_MS = 10 * 60_000;
 const INSIDE_MAX_MS = 60_000;
 const WANDER_WALK_MS = 25_000;
 
-/** Stopped from outside: the job was cancelled, or the runner's own timeout raised the stop flag. */
-const stoppedFn = (bot: Bot, ctx: ChoreRunContext) => (): boolean => ctx.signal.aborted || getBotState(bot.username)?.cancellation.isRequested() === true;
-
 /** Walk in legs toward where the group was last seen, until somebody comes into view or it is close by. */
 async function walkBack(bot: Bot, to: P3, seen: () => boolean, ctx: ChoreRunContext): Promise<void> {
-  const stopped = stoppedFn(bot, ctx);
   getBotState(bot.username)?.cancellation.begin();
   await sleepAbortable(1_500, ctx.signal); // just respawned: the new position takes a moment to arrive
-  const left = (): number => Math.hypot(to.x - bot.entity.position.x, to.z - bot.entity.position.z);
-  let bad = 0;
-  while (!stopped() && !seen() && left() > SEARCH_NEAR && bad < MAX_BAD_HOPS && Date.now() < ctx.deadline - HOP_MS) {
-    const me = bot.entity.position.clone();
-    const before = left();
-    const at = Math.atan2(to.z - me.z, to.x - me.x) + DETOURS[bad]!;
-    const hop = Math.min(HOP, before);
-    const x = Math.round(me.x + Math.cos(at) * hop);
-    const z = Math.round(me.z + Math.sin(at) * hop);
-    ctx.progress(`walking back to the group, ${Math.round(before)} blocks to go`);
-    await navigate(bot, new goals.GoalNearXZ(x, z, 4), { label: "the way back to the group", target: new Vec3(x, me.y, z), timeoutMs: HOP_MS, escape: "none" });
-    bad = left() < before - 8 ? 0 : bad + 1;
-  }
+  await walkLegs(bot, to, SEARCH_NEAR, "the group", ctx, seen);
 }
 
 /** Follow the nearest member (or search from where the group was last seen) until close to them, then stop. */
 async function returnToGroup(bot: Bot, view: RoleView, ctx: ChoreRunContext): Promise<StepResult> {
   const a = view.anchor;
-  if (a.kind === "none") return ok("nobody to return to");
+  if (a.kind !== "group" && a.kind !== "lost") return ok("nobody to return to");
   const target = a.kind === "group" ? nearestMember(view.obs.self, a.members)!.player : { name: a.name, pos: a.lastSeen };
   const inView = (): boolean => Boolean(bot.players[target.name]?.entity);
   if (a.kind === "lost") await walkBack(bot, target.pos, inView, ctx);
@@ -127,16 +106,16 @@ async function wander(bot: Bot, view: RoleView, ctx: ChoreRunContext): Promise<S
 }
 
 /** Walk onto a dropped item; the server hands it over on contact. */
-async function pickUp(bot: Bot, at: P3 | undefined, ctx: ChoreRunContext): Promise<StepResult> {
+export async function pickUp(bot: Bot, at: P3 | undefined, ctx: ChoreRunContext, what = "food"): Promise<StepResult> {
   if (!at) return ok("nothing to pick up");
   getBotState(bot.username)?.cancellation.begin();
-  const r = await navigate(bot, new goals.GoalNear(at.x, at.y, at.z, 0.8), { label: "some food on the ground", target: new Vec3(at.x, at.y, at.z), timeoutMs: PICKUP_MAX_MS - 5_000, escape: "none" });
+  const r = await navigate(bot, new goals.GoalNear(at.x, at.y, at.z, 0.8), { label: `some ${what} on the ground`, target: new Vec3(at.x, at.y, at.z), timeoutMs: PICKUP_MAX_MS - 5_000, escape: "none" });
   await sleepAbortable(800, ctx.signal);
-  return r.ok ? ok("picked up some food") : fail("unreachable", r.message);
+  return r.ok ? ok(`picked up some ${what}`) : fail("unreachable", r.message);
 }
 
 /** Toss the surplus away from everybody, so it doesn't land in someone's pockets. */
-async function tidy(bot: Bot, drops: Chore["drops"], members: readonly SeenPlayer[], ctx: ChoreRunContext): Promise<StepResult> {
+export async function tidy(bot: Bot, drops: Chore["drops"], members: readonly SeenPlayer[], ctx: ChoreRunContext): Promise<StepResult> {
   const me = bot.entity.position;
   const near = nearestMember(me, members)?.player.pos;
   if (near) await bot.look(Math.atan2(-(me.x - near.x), -(me.z - near.z)), 0, true).catch(() => {});
@@ -177,6 +156,8 @@ export function createChoreWork(bot: Bot, guard: Guard, items: ItemWorker): (cho
         return { maxMs: view.anchor.kind === "lost" ? SEARCH_MAX_MS : RETURN_MAX_MS, run: (ctx) => returnToGroup(bot, view, ctx) };
       case "wander":
         return { maxMs: WANDER_MAX_MS, run: (ctx) => wander(bot, view, ctx) };
+      default: // chores of the other roles come with their own work
+        return { maxMs: 1_000, run: async () => fail("internal", `nothing knows how to do "${chore.kind}"`) };
     }
   };
 }

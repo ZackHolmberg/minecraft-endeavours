@@ -170,9 +170,11 @@ export async function craftMany(
 
     // Inventory-only failed — distinguish "needs table" from "short on
     // ingredients" via recipesAll. If a 2×2 recipe exists at all, it's a
-    // shortfall and walking to a table won't help.
+    // shortfall and walking to a table won't help — unless a 3×3 recipe can be
+    // made with what's held: a bed can be dyed by hand, but is made at a table.
     const invAll = bot.recipesAll(r.itemId, null, false);
-    if (invAll.length > 0) {
+    const atTable = (): boolean => bot.recipesFor(r.itemId, null, r.count, true as unknown as Block).length > 0;
+    if (invAll.length > 0 && !atTable()) {
       return failAt(i, r.name, shortfallMessage(bot, r.name, r.count, invAll, null));
     }
 
